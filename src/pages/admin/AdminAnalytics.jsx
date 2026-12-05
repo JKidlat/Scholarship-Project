@@ -21,15 +21,17 @@ export default function AdminAnalytics() {
   const [period, setPeriod] = useState('all');
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
 
   useEffect(() => {
     async function loadData() {
       setLoading(true);
+      setError(null);
       try {
         const data = await getAnalyticsSummary(period);
         setSummary(data);
       } catch (err) {
-        console.error('Error fetching analytics summary:', err);
+        setError(err?.message || 'Unable to load analytics metrics.');
       } finally {
         setLoading(false);
       }
@@ -45,7 +47,7 @@ export default function AdminAnalytics() {
     { key: 'all', label: 'All Time' },
   ];
 
-  if (loading || !summary) {
+  if (loading) {
     return (
       <div className="space-y-6">
         <div className="h-8 w-48 bg-slate-200 animate-pulse rounded"></div>
@@ -55,6 +57,16 @@ export default function AdminAnalytics() {
           ))}
         </div>
         <div className="h-64 bg-slate-100 rounded-xl animate-pulse"></div>
+      </div>
+    );
+  }
+
+  if (error || !summary) {
+    return (
+      <div className="bg-white rounded-xl border border-rose-200 p-8 text-center space-y-3">
+        <AlertTriangle className="w-8 h-8 text-rose-500 mx-auto" />
+        <h2 className="font-heading font-bold text-lg text-navy-deep">Analytics Unavailable</h2>
+        <p className="text-sm text-slate-600">{error || 'Analytics require Admin or Super Admin privileges.'}</p>
       </div>
     );
   }

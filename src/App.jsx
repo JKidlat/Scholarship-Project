@@ -1,5 +1,6 @@
-import React, { lazy, Suspense } from 'react';
+import React, { lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { startPortalRealtimeSync } from './services/scholarships';
 
 // Layouts (Static for instantaneous frame rendering)
 import MainLayout from './layouts/MainLayout';
@@ -31,6 +32,7 @@ const Disclaimer = lazy(() => import('./pages/Disclaimer'));
 const Login = lazy(() => import('./pages/auth/Login'));
 const Register = lazy(() => import('./pages/auth/Register'));
 const ResetPassword = lazy(() => import('./pages/auth/ResetPassword'));
+const UpdatePassword = lazy(() => import('./pages/auth/UpdatePassword'));
 const Dashboard = lazy(() => import('./pages/dashboard/Dashboard'));
 
 // Admin Pages
@@ -60,6 +62,10 @@ function PageLoader() {
 }
 
 export default function App() {
+  useEffect(() => {
+    startPortalRealtimeSync();
+  }, []);
+
   return (
     <BrowserRouter>
       <Suspense fallback={<PageLoader />}>
@@ -85,6 +91,7 @@ export default function App() {
             <Route path="/auth/login" element={<Login />} />
             <Route path="/auth/register" element={<Register />} />
             <Route path="/auth/reset-password" element={<ResetPassword />} />
+            <Route path="/auth/update-password" element={<UpdatePassword />} />
             <Route path="/dashboard" element={<Dashboard />} />
             <Route path="/portal" element={<Navigate to="/dashboard" replace />} />
             <Route path="/student-portal" element={<Navigate to="/dashboard" replace />} />

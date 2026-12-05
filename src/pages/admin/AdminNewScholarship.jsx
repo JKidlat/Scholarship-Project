@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { createScholarship } from '../../services/scholarships';
+import { useAuth } from '../../context/AuthContext';
 import { Button } from '../../components/common/Button';
 import { generateSlug } from '../../utils/formatters';
 import { ArrowLeft, CheckCircle2, AlertCircle, PlusCircle } from 'lucide-react';
@@ -8,6 +9,7 @@ import { LogoUploadField } from '../../components/admin/LogoUploadField';
 
 export default function AdminNewScholarship() {
   const navigate = useNavigate();
+  const { adminRole } = useAuth();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
@@ -90,12 +92,11 @@ export default function AdminNewScholarship() {
         benefits: form.benefits ? form.benefits.split('\n').filter(Boolean) : null,
         application_process: form.application_process ? form.application_process.split('\n').filter(Boolean) : null,
         required_documents: form.required_documents ? form.required_documents.split('\n').filter(Boolean) : null,
-        application_status: form.status,
-        status: form.status,
-        is_featured: form.is_featured,
+        application_status: form.status === 'archived' && adminRole === 'editor' ? 'unannounced' : form.status,
+        is_featured: adminRole === 'editor' ? false : form.is_featured,
         is_verified: form.is_verified,
         verification_status: form.is_verified ? 'verified' : 'needs_verification',
-        is_published: true,
+        is_published: adminRole !== 'editor',
         logo_url: form.logo_url,
         logo_storage_path: form.logo_storage_path,
         logo_alt_text: form.logo_alt_text || `${form.provider} official logo`,

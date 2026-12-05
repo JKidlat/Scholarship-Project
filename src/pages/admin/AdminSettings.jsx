@@ -1,31 +1,61 @@
 import React, { useState, useEffect } from 'react';
 import { Button } from '../../components/common/Button';
-import { Save, CheckCircle2, Shield, Settings2, Database, Bell } from 'lucide-react';
-
-const SETTINGS_KEY = 'ghana_portal_settings';
+import { Save, CheckCircle2, Shield, Settings2, AlertCircle, RefreshCw } from 'lucide-react';
+import {
+  getSiteSettings,
+  upsertSiteSetting,
+  getStorageCleanupQueue,
+  runStorageCleanupNow,
+} from '../../services/settings';
+import { useAuth } from '../../context/AuthContext';
 
 export default function AdminSettings() {
+  const { isSuperAdmin } = useAuth();
   const [settings, setSettings] = useState({
-    siteName: 'ScholarGhana',
-    tagline: 'Empowering Ghanaian Students with Verified Scholarships',
-    contactEmail: 'contact@scholarghana.org',
+    siteName: 'Ghana Scholarship Portal',
+    tagline: 'Verified Scholarships & Financial Aid for Ghanaian Students',
+    contactEmail: 'support@ghanascholarshipportal.org',
     supportPhone: '+233 30 200 0000',
     maintenanceMode: false,
     autoVerifyWhitelisted: true,
     notifyOnNewSubmission: true,
   });
 
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
+  const [error, setError] = useState('');
+  const [cleanupItems, setCleanupItems] = useState([]);
+  const [runningCleanup, setRunningCleanup] = useState(false);
+  const [cleanupResult, setCleanupResult] = useState('');
+
+  async function loadAllSettings() {
+    setLoading(true);
+    setError('');
+    try {
+      const [rows, queueRows] = await Promise.all([
+        getSiteSettings(),
+        getStorageCleanupQueue().catch(() => []),
+      ]);
+      const identity = rows.find((r) => r.key === 'portal_identity')?.value || {};
+      const flags = rows.find((r) => r.key === 'feature_flags')?.value || {};
+      setSettings((prev) => ({
+        ...prev,
+        ...identity,
+        maintenanceMode: Boolean(flags.maintenanceMode ?? prev.maintenanceMode),
+        autoVerifyWhitelisted: Boolean(flags.autoVerifyWhitelisted ?? prev.autoVerifyWhitelisted),
+        notifyOnNewSubmission: Boolean(flags.notifyOnNewSubmission ?? prev.notifyOnNewSubmission),
+      }));
+      setCleanupItems(queueRows || []);
+    } catch (err) {
+      setError(err.message || 'Failed to load site settings from PostgreSQL.');
+    } finally {
+      setLoading(false);
+    }
+  }
 
   useEffect(() => {
-    try {
-      const stored = localStorage.getItem(SETTINGS_KEY);
-      if (stored) {
-        setSettings(JSON.parse(stored));
-      }
-    } catch (e) {
-      // use defaults
-    }
+    loadAllSettings();
   }, []);
 
   function handleChange(e) {
@@ -36,11 +66,60 @@ export default function AdminSettings() {
     }));
   }
 
-  function handleSave(e) {
+  async function handleSave(e) {
     e.preventDefault();
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
-    setSaved(true);
-    setTimeout(() => setSaved(false), 3000);
+    if (!isSuperAdmin) {
+      setError('Only active Super Administrators may modify platform settings.');
+      return;
+    }
+    setSaving(true);
+    setError('');
+    setSaved(false);
+    try {
+      await Promise.all([
+        upsertSiteSetting(
+          'portal_identity',
+          {
+            siteName: settings.siteName,
+            tagline: settings.tagline,
+            contactEmail: settings.contactEmail,
+            supportPhone: settings.supportPhone,
+          },
+          true
+        ),
+        upsertSiteSetting(
+          'feature_flags',
+          {
+            maintenanceMode: settings.maintenanceMode,
+            autoVerifyWhitelisted: settings.autoVerifyWhitelisted,
+            notifyOnNewSubmission: settings.notifyOnNewSubmission,
+          },
+          true
+        ),
+      ]);
+      setSaved(true);
+      setTimeout(() => setSaved(false), 3000);
+    } catch (err) {
+      setError(err.message || 'Failed to save platform settings.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleRunCleanup() {
+    setRunningCleanup(true);
+    setCleanupResult('');
+    try {
+      const res = await runStorageCleanupNow();
+      setCleanupResult(
+        `Processed ${res?.processed || 0} item(s): ${res?.resolved || 0} resolved, ${res?.sweptPendingLogos || 0} stale logos swept.`
+      );
+      await loadAllSettings();
+    } catch (err) {
+      setCleanupResult(err.message || 'Cleanup run failed.');
+    } finally {
+      setRunningCleanup(false);
+    }
   }
 
   return (
@@ -53,7 +132,20 @@ export default function AdminSettings() {
       {saved && (
         <div className="p-4 bg-emerald-50 border border-emerald-200 rounded-xl flex items-center gap-3 text-emerald-800 text-sm">
           <CheckCircle2 className="w-5 h-5 text-emerald-600 flex-shrink-0" />
-          <span>Settings saved successfully!</span>
+          <span>Settings saved to PostgreSQL successfully!</span>
+        </div>
+      )}
+
+      {error && (
+        <div className="p-4 bg-rose-50 border border-rose-200 rounded-xl flex items-center gap-3 text-rose-800 text-sm">
+          <AlertCircle className="w-5 h-5 text-rose-600 flex-shrink-0" />
+          <span>{error}</span>
+        </div>
+      )}
+
+      {!isSuperAdmin && !loading && (
+        <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-800">
+          Read-only view: Only active Super Administrators can save changes to platform settings.
         </div>
       )}
 
@@ -148,11 +240,28 @@ export default function AdminSettings() {
           </div>
         </div>
 
-        <div className="pt-4 border-t flex justify-end">
-          <Button type="submit" variant="primary" className="flex items-center gap-2">
-            <Save className="w-4 h-4" />
-            Save Preferences
-          </Button>
+        <div className="pt-4 border-t flex flex-col sm:flex-row items-center justify-between gap-4">
+          <div className="text-xs text-slate-500">
+            Storage cleanup queue: <strong>{cleanupItems.filter((i) => i.status === 'pending').length}</strong> pending /{' '}
+            <strong>{cleanupItems.filter((i) => i.status === 'dead_letter').length}</strong> dead-letter
+            {cleanupResult && <span className="ml-2 text-royal font-medium">({cleanupResult})</span>}
+          </div>
+          <div className="flex items-center gap-3">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleRunCleanup}
+              disabled={runningCleanup}
+              className="flex items-center gap-1.5"
+            >
+              <RefreshCw className={`w-4 h-4 ${runningCleanup ? 'animate-spin' : ''}`} />
+              <span>{runningCleanup ? 'Cleaning...' : 'Run Storage Cleanup'}</span>
+            </Button>
+            <Button type="submit" variant="primary" disabled={saving || !isSuperAdmin} className="flex items-center gap-2">
+              <Save className="w-4 h-4" />
+              <span>{saving ? 'Saving...' : 'Save Preferences'}</span>
+            </Button>
+          </div>
         </div>
       </form>
     </div>

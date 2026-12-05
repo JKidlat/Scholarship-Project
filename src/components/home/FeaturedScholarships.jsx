@@ -14,12 +14,19 @@ import { getFeaturedOpenScholarships, invalidateScholarshipCache } from '../../s
 export function FeaturedScholarships() {
   const [scholarships, setScholarships] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
 
   const loadScholarships = useCallback(async (showSkeleton = false) => {
     if (showSkeleton) setLoading(true);
-    const data = await getFeaturedOpenScholarships(6);
-    setScholarships(data);
-    setLoading(false);
+    setError(null);
+    try {
+      const data = await getFeaturedOpenScholarships(6);
+      setScholarships(data);
+    } catch (err) {
+      setError(err?.message || 'Unable to load featured scholarships.');
+    } finally {
+      setLoading(false);
+    }
   }, []);
 
   useEffect(() => {
@@ -72,6 +79,13 @@ export function FeaturedScholarships() {
               <ScholarshipCardSkeleton key={i} />
             ))}
           </div>
+        ) : error ? (
+          <EmptyState
+            variant="error"
+            title="Unable to Load Featured Scholarships"
+            description={error}
+            action={{ label: 'Try Again', onClick: () => loadScholarships(true) }}
+          />
         ) : scholarships.length === 0 ? (
           <EmptyState
             variant="empty"

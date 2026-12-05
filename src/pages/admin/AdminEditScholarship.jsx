@@ -191,12 +191,11 @@ export default function AdminEditScholarship() {
         logo_updated_at: new Date().toISOString(),
       };
 
-      const targetId = scholarship?.id || scholarship?.source_id || scholarship?.slug || id;
+      const targetId = scholarship?.id || id;
       const result = await updateScholarship(targetId, updates);
 
-      if (result && result.success) {
+      if (result && result.id) {
         setSuccess(true);
-        // Automatically redirect to All Scholarships page with confirmation state
         setTimeout(() => {
           navigate('/admin/scholarships', {
             state: {
@@ -207,7 +206,7 @@ export default function AdminEditScholarship() {
           });
         }, 500);
       } else {
-        throw new Error(result?.error || 'Failed to save changes to scholarship.');
+        throw new Error('Failed to save changes to scholarship.');
       }
     } catch (err) {
       console.error('Error updating scholarship:', err);

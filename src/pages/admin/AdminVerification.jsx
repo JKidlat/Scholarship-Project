@@ -1,6 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { getAllScholarships, updateScholarship } from '../../services/scholarships';
+import {
+  getAllScholarships,
+  verifyScholarship,
+  mergeDuplicateScholarship,
+} from '../../services/scholarships';
+import { useAuth } from '../../context/AuthContext';
 import { Button } from '../../components/common/Button';
 import { formatDate } from '../../utils/formatters';
 import {
@@ -20,8 +25,10 @@ import {
 } from 'lucide-react';
 
 export default function AdminVerification() {
+  const { adminRole } = useAuth();
   const [scholarships, setScholarships] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [mergingPair, setMergingPair] = useState(null);
 
   useEffect(() => {
     loadData();
@@ -41,15 +48,27 @@ export default function AdminVerification() {
 
   async function handleVerify(id) {
     try {
-      await updateScholarship(id, {
-        is_verified: true,
-        verification_status: 'verified',
-      });
+      await verifyScholarship(id, 'verified', 'Verified via Admin Verification Queue');
       setScholarships((prev) =>
         prev.map((s) => (s.id === id ? { ...s, is_verified: true, verification_status: 'verified' } : s))
       );
     } catch (err) {
       alert('Failed to verify scholarship: ' + err.message);
+    }
+  }
+
+  async function handleMergeDuplicate(duplicateId, canonicalId, duplicateTitle) {
+    if (!window.confirm(`Merge duplicate "${duplicateTitle}" into the canonical entry and migrate saved/tracked records?`)) {
+      return;
+    }
+    setMergingPair(duplicateId);
+    try {
+      await mergeDuplicateScholarship(duplicateId, canonicalId);
+      setScholarships((prev) => prev.filter((s) => s.id !== duplicateId));
+    } catch (err) {
+      alert('Failed to merge duplicate: ' + err.message);
+    } finally {
+      setMergingPair(null);
     }
   }
 
@@ -59,21 +78,18 @@ export default function AdminVerification() {
 
   // Data Quality Audits
   const missingUrls = scholarships.filter(
-    (s) => !s.official_url || s.official_url.trim().length === 0 || s.official_url === '#'
+    (s) => !s.application_url || s.application_url.trim().length === 0 || s.application_url === '#'
   );
 
   const missingDeadlines = scholarships.filter(
     (s) =>
       !s.application_deadline &&
-      !s.deadline &&
       s.application_status !== 'rolling' &&
-      s.status !== 'rolling' &&
-      s.application_status !== 'unannounced' &&
-      s.status !== 'unannounced'
+      s.application_status !== 'unannounced'
   );
 
   const missingDescriptions = scholarships.filter(
-    (s) => (!s.description && !s.short_description) || (s.description || '').length < 30
+    (s) => (!s.full_description && !s.short_description) || (s.full_description || s.short_description || '').length < 30
   );
 
   // Simple duplicate detection: group by title first 25 characters
@@ -183,9 +199,9 @@ export default function AdminVerification() {
                       {typeof s.provider === 'object' ? s.provider?.name : s.provider}
                     </td>
                     <td className="py-3 px-4 text-xs">
-                      {s.official_url ? (
+                      {s.application_url ? (
                         <a
-                          href={s.official_url}
+                          href={s.application_url}
                           target="_blank"
                           rel="noreferrer"
                           className="text-royal hover:underline inline-flex items-center gap-1 font-mono max-w-[200px] truncate"
@@ -288,6 +304,47 @@ export default function AdminVerification() {
           )}
         </div>
       </div>
+
+      {/* Section 3: Potential Duplicates (Admin/Super Admin UUID-Preserving Merge) */}
+      {duplicates.length > 0 && (
+        <div className="bg-white rounded-xl border border-slate-200 shadow-xs p-5 space-y-4">
+          <div className="flex items-center justify-between border-b pb-2.5">
+            <h3 className="font-bold text-navy-deep text-sm flex items-center gap-2">
+              <Layers className="w-4 h-4 text-amber-500" />
+              Potential Duplicate Listings ({duplicates.length} groups)
+            </h3>
+            <span className="text-[11px] text-slate-400">
+              Merges safely reconcile student bookmarks and tracked applications
+            </span>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {duplicates.slice(0, 6).map((group, gIdx) => {
+              const canonical = group[0];
+              return (
+                <div key={gIdx} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                  <div>
+                    <p className="font-semibold text-navy-deep">{canonical.title}</p>
+                    <p className="text-slate-500">
+                      {group.length} matching records detected
+                    </p>
+                  </div>
+                  {(adminRole === 'super_admin' || adminRole === 'admin') && group.slice(1).map((dup) => (
+                    <button
+                      key={dup.id}
+                      type="button"
+                      disabled={mergingPair === dup.id}
+                      onClick={() => handleMergeDuplicate(dup.id, canonical.id, dup.title)}
+                      className="px-3 py-1.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 font-semibold hover:bg-amber-100 disabled:opacity-50"
+                    >
+                      {mergingPair === dup.id ? 'Merging...' : `Merge Duplicate (${dup.slug})`}
+                    </button>
+                  ))}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

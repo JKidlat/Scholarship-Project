@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { getAllScholarships } from '../../services/scholarships';
-import { Building2, Search, ExternalLink, GraduationCap } from 'lucide-react';
+import { getInstitutions, getProviders } from '../../services/institutions';
+import { Building2, Search } from 'lucide-react';
 
 export default function AdminInstitutions() {
   const [institutions, setInstitutions] = useState([]);
@@ -12,27 +13,46 @@ export default function AdminInstitutions() {
     async function loadInstitutions() {
       setLoading(true);
       try {
-        const scholarships = await getAllScholarships();
+        const [scholarships, dbInsts, dbProviders] = await Promise.all([
+          getAllScholarships(),
+          getInstitutions(),
+          getProviders(),
+        ]);
         const map = {};
 
-        scholarships.forEach((s) => {
-          const instName = s.institution || (typeof s.institution === 'object' ? s.institution?.name : null) || 'General / Non-Specific';
-          if (!map[instName]) {
-            map[instName] = {
-              name: instName,
-              count: 0,
-              openCount: 0,
-              category: s.institution_category || (s.is_public_institution ? 'Public Institution' : 'Partner Body'),
-              isPublic: s.is_public_institution,
-            };
+        (dbInsts || []).forEach((inst) => {
+          map[`inst:${inst.id}`] = {
+            name: inst.name,
+            count: 0,
+            openCount: 0,
+            category: inst.category || 'public_university',
+            kind: 'Institution',
+          };
+        });
+
+        (dbProviders || []).forEach((prov) => {
+          map[`prov:${prov.id}`] = {
+            name: prov.name,
+            count: 0,
+            openCount: 0,
+            category: prov.is_verified ? 'Verified Provider' : 'Provider',
+            kind: 'Provider',
+          };
+        });
+
+        (scholarships || []).forEach((s) => {
+          const isOpen = s.application_status === 'open';
+          if (s.institution_id && map[`inst:${s.institution_id}`]) {
+            map[`inst:${s.institution_id}`].count += 1;
+            if (isOpen) map[`inst:${s.institution_id}`].openCount += 1;
           }
-          map[instName].count += 1;
-          if (s.application_status === 'open' || s.status === 'open') {
-            map[instName].openCount += 1;
+          if (s.provider_id && map[`prov:${s.provider_id}`]) {
+            map[`prov:${s.provider_id}`].count += 1;
+            if (isOpen) map[`prov:${s.provider_id}`].openCount += 1;
           }
         });
 
-        const list = Object.values(map).sort((a, b) => b.count - a.count);
+        const list = Object.values(map).sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
         setInstitutions(list);
       } catch (err) {
         console.error('Error loading institutions:', err);

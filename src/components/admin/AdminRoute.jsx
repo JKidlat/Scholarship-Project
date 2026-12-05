@@ -1,135 +1,100 @@
 import React, { useState, useEffect } from 'react';
-import { Navigate, useLocation, Link } from 'react-router-dom';
+import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
-import { checkIsAdmin } from '../../services/auth';
-import { ShieldAlert, ArrowLeft, LogOut, LayoutDashboard } from 'lucide-react';
+import { getAdminRecord } from '../../services/auth';
+import { ShieldAlert, ArrowLeft } from 'lucide-react';
+import { Link } from 'react-router-dom';
 
 /**
- * AdminRoute
- * Security Guard protecting all /admin routes.
- * Enforces authentication and administrator role verification.
+ * Route guard verifying administrator status strictly against the RLS-protected
+ * public.admin_users table (via AuthContext + fresh getAdminRecord verification).
  */
 export function AdminRoute({ children }) {
-  const { user, loading: authLoading, logout } = useAuth();
+  const { user, loading: authLoading } = useAuth();
+  const [adminChecking, setAdminChecking] = useState(true);
+  const [isAdminVerified, setIsAdminVerified] = useState(false);
   const location = useLocation();
-  const [isAdmin, setIsAdmin] = useState(null);
-  const [checkingRole, setCheckingRole] = useState(true);
 
   useEffect(() => {
     let isMounted = true;
 
-    async function verifyRole() {
-      if (!user) {
+    async function verify() {
+      if (authLoading) return;
+      if (!user?.id) {
         if (isMounted) {
-          setIsAdmin(false);
-          setCheckingRole(false);
+          setIsAdminVerified(false);
+          setAdminChecking(false);
         }
         return;
       }
 
+      setAdminChecking(true);
       try {
-        const hasAdminRole = await checkIsAdmin(user);
+        const record = await getAdminRecord(user);
         if (isMounted) {
-          setIsAdmin(hasAdminRole);
+          setIsAdminVerified(Boolean(record && record.is_active));
         }
       } catch (err) {
-        console.error('Error verifying admin authorization:', err);
-        if (isMounted) setIsAdmin(false);
+        console.error('Admin verification failed:', err);
+        if (isMounted) setIsAdminVerified(false);
       } finally {
-        if (isMounted) setCheckingRole(false);
+        if (isMounted) setAdminChecking(false);
       }
     }
 
-    if (!authLoading) {
-      verifyRole();
-    }
-
+    verify();
     return () => {
       isMounted = false;
     };
   }, [user, authLoading]);
 
-  // Loading state
-  if (authLoading || checkingRole) {
+  if (authLoading || adminChecking) {
     return (
       <div className="min-h-screen bg-[#050D2B] flex items-center justify-center">
-        <div className="flex flex-col items-center gap-3 text-white">
-          <div className="w-10 h-10 border-3 border-[#FFC928]/20 border-t-[#FFC928] rounded-full animate-spin" />
-          <span className="text-xs font-semibold uppercase tracking-widest text-slate-300">
-            Verifying Admin Credentials...
-          </span>
+        <div className="text-center space-y-4">
+          <div className="w-10 h-10 border-4 border-[#FFC928] border-t-transparent rounded-full animate-spin mx-auto" />
+          <p className="text-sm font-medium text-white/70">Verifying administrator session...</p>
         </div>
       </div>
     );
   }
 
-  // Not authenticated -> Redirect to Login
   if (!user) {
-    return (
-      <Navigate
-        to={`/auth/login?redirect=${encodeURIComponent(location.pathname)}&prompt=admin_required`}
-        replace
-      />
-    );
+    return <Navigate to={`/auth/login?redirect=${encodeURIComponent(location.pathname)}`} replace />;
   }
 
-  // Authenticated but lacks admin role -> Access Denied Screen
-  if (!isAdmin) {
+  if (!isAdminVerified) {
     return (
       <div className="min-h-screen bg-[#F5F7FC] flex items-center justify-center p-4">
-        <div className="max-w-md w-full bg-white rounded-3xl border border-rose-200 p-8 shadow-card text-center space-y-5">
-          <div className="w-16 h-16 rounded-2xl bg-rose-50 text-rose-600 flex items-center justify-center mx-auto border border-rose-100">
-            <ShieldAlert className="w-8 h-8" />
+        <div className="max-w-md w-full bg-white rounded-3xl border border-[#E4E7EC] p-8 text-center shadow-lg">
+          <div className="w-14 h-14 rounded-2xl bg-red-50 border border-red-200 flex items-center justify-center mx-auto mb-5">
+            <ShieldAlert className="w-7 h-7 text-red-600" />
           </div>
-
-          <div>
-            <span className="text-[11px] font-bold uppercase tracking-wider text-rose-600 bg-rose-50 px-3 py-1 rounded-full border border-rose-100">
-              Access Restricted
-            </span>
-            <h1 className="font-heading font-extrabold text-xl text-slate-900 mt-3">
-              Administrator Privileges Required
-            </h1>
-            <p className="text-xs text-slate-500 mt-2 leading-relaxed">
-              You are currently signed in as <strong className="text-slate-800">{user.email}</strong>, but this account is not registered in the system's authorized administrators roster.
-            </p>
-          </div>
-
-          <div className="pt-2 space-y-2.5">
-            <Link
-              to="/"
-              className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-royal text-white font-bold text-xs rounded-xl hover:bg-navy-dark transition-colors"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              <span>Return to Public Portal</span>
-            </Link>
-
+          <h1 className="font-heading font-extrabold text-xl text-[#101828] mb-2">
+            Administrator Access Required
+          </h1>
+          <p className="text-sm text-[#475467] leading-relaxed mb-6">
+            Your account does not have active administrator privileges on this portal. Contact the lead administrator if you need editor or admin access.
+          </p>
+          <div className="flex flex-col sm:flex-row gap-3 justify-center">
             <Link
               to="/dashboard"
-              className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-slate-100 text-slate-700 font-semibold text-xs rounded-xl hover:bg-slate-200 transition-colors"
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-[#050D2B] text-white text-sm font-semibold rounded-xl hover:bg-[#173A8A] transition-colors"
             >
-              <LayoutDashboard className="w-3.5 h-3.5" />
-              <span>Go to Student Portal</span>
+              <ArrowLeft className="w-4 h-4" />
+              Student Dashboard
             </Link>
-
-            <button
-              type="button"
-              onClick={async () => {
-                await logout();
-                window.location.href = `/auth/login?redirect=${encodeURIComponent(location.pathname)}&prompt=admin_required`;
-              }}
-              className="w-full inline-flex items-center justify-center gap-2 px-5 py-2.5 text-xs font-semibold text-rose-600 hover:bg-rose-50 rounded-xl transition-colors"
+            <Link
+              to="/"
+              className="inline-flex items-center justify-center px-5 py-2.5 border border-[#D0D5DD] text-[#344054] text-sm font-semibold rounded-xl hover:bg-[#F5F7FC] transition-colors"
             >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Sign Out &amp; Use Admin Account</span>
-            </button>
+              Public Portal
+            </Link>
           </div>
         </div>
       </div>
     );
   }
 
-  // Authorized Admin -> Render Child Routes
   return children;
 }
-
-export default AdminRoute;

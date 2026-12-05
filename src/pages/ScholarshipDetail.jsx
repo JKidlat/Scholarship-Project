@@ -75,6 +75,7 @@ export default function ScholarshipDetailPage() {
   const [scholarship, setScholarship] = useState(initialData);
   const [similar, setSimilar] = useState([]);
   const [loading, setLoading] = useState(!initialData);
+  const [fetchError, setFetchError] = useState(null);
   const [saved, setSaved] = useState(false);
   const [copied, setCopied] = useState(false);
   const [saveSuccessMsg, setSaveSuccessMsg] = useState(false);
@@ -126,12 +127,19 @@ export default function ScholarshipDetailPage() {
     };
   }, [user, scholarship]);
 
-  // Live listener for real-time updates from admin edit without page refresh
+  // Live listener for real-time updates from admin edit or Realtime DB change without page refresh
   useEffect(() => {
-    const handleUpdated = (e) => {
+    const handleUpdated = async (e) => {
       const item = e.detail?.scholarship;
       if (item && (item.slug === slug || String(item.id) === String(slug) || item.source_id === slug)) {
         setScholarship((prev) => ({ ...prev, ...item }));
+        return;
+      }
+      try {
+        const fresh = await getScholarshipBySlug(slug);
+        if (fresh) setScholarship(fresh);
+      } catch {
+        // ignore transient refresh failure
       }
     };
     window.addEventListener('scholarship-updated', handleUpdated);
@@ -146,9 +154,10 @@ export default function ScholarshipDetailPage() {
       if (!initialData) {
         setLoading(true);
       }
+      setFetchError(null);
 
       try {
-        const data = await getScholarshipBySlug(slug, true);
+        const data = await getScholarshipBySlug(slug);
         if (data && isMounted) {
           setScholarship(data);
           setLoading(false);
@@ -156,7 +165,7 @@ export default function ScholarshipDetailPage() {
           // Track analytics view
           recordAnalyticsEvent('view', data.id, { slug, title: data.title || data.name });
 
-          // Load 3 similar opportunities from cached published list
+          // Load 3 similar opportunities from published directory
           const published = await getPublishedScholarships(8);
           if (isMounted) {
             const related = published
@@ -168,7 +177,10 @@ export default function ScholarshipDetailPage() {
           setLoading(false);
         }
       } catch (err) {
-        if (isMounted) setLoading(false);
+        if (isMounted) {
+          setFetchError(err?.message || 'Unable to load scholarship details.');
+          setLoading(false);
+        }
       }
     }
 
@@ -255,7 +267,11 @@ export default function ScholarshipDetailPage() {
   const handleModalSave = async (updates) => {
     if (!user || !trackedRecord) return;
     try {
-      const updated = await updateTrackedApplication(user, trackedRecord.id, updates);
+      const updated = await updateTrackedApplication(
+        user,
+        trackedRecord.scholarship_id || scholarship?.id || trackedRecord.id,
+        updates
+      );
       if (updated) {
         setTrackedRecord(updated);
       }
@@ -289,10 +305,10 @@ export default function ScholarshipDetailPage() {
         <div className="site-container max-w-xl text-center py-16 bg-white rounded-2xl border border-slate-200 p-8 shadow-card">
           <AlertTriangle className="w-12 h-12 text-amber-500 mx-auto mb-4" />
           <h1 className="font-heading font-extrabold text-2xl text-[#101828] mb-2">
-            Scholarship Not Found
+            {fetchError ? 'Unable to Load Scholarship' : 'Scholarship Not Found'}
           </h1>
           <p className="text-sm text-[#667085] mb-6">
-            The opportunity you are looking for may have been archived, renamed, or moved.
+            {fetchError || 'The opportunity you are looking for may have been archived, renamed, or moved.'}
           </p>
           <Link
             to="/scholarships"

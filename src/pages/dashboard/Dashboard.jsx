@@ -72,7 +72,7 @@ export default function Dashboard() {
   const [searchParams] = useSearchParams();
   const initialTab = searchParams.get('tab') === 'tracker' ? 'tracker' : (searchParams.get('tab') === 'profile' ? 'profile' : 'saved');
 
-  const { user, profile, loading: authLoading } = useAuth();
+  const { user, profile, isAdmin, loading: authLoading, updateProfileState } = useAuth();
   const [activeTab, setActiveTab] = useState(initialTab);
   const [savedItems, setSavedItems] = useState([]);
   const [applications, setApplications] = useState([]);
@@ -111,10 +111,11 @@ export default function Dashboard() {
     study_level: 'undergraduate',
     gpa: '',
     graduation_year: '2026',
-    gender: 'all',
+    gender: 'prefer_not_to_say',
   });
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileSavedMsg, setProfileSavedMsg] = useState(false);
+  const [profileError, setProfileError] = useState('');
 
   const loadUserData = useCallback(async () => {
     if (!user) {
@@ -137,10 +138,12 @@ export default function Dashboard() {
         setProfileData({
           institution: profile.institution || '',
           field_of_study: profile.field_of_study || '',
-          study_level: profile.study_level || 'undergraduate',
+          study_level: profile.current_level || profile.study_level || 'undergraduate',
           gpa: profile.gpa || '',
           graduation_year: profile.graduation_year || '2026',
-          gender: profile.gender || 'all',
+          gender: ['female', 'male', 'non_binary', 'prefer_not_to_say'].includes(profile.gender)
+            ? profile.gender
+            : 'prefer_not_to_say',
         });
       }
     } catch (err) {
@@ -250,7 +253,8 @@ export default function Dashboard() {
     setAvatarError('');
     setAvatarSuccess('');
     try {
-      await uploadAvatar(user.id, file);
+      const res = await uploadAvatar(user.id, file, profile?.avatar_storage_path || null);
+      if (res?.profile) updateProfileState(res.profile);
       setAvatarSuccess('Profile picture updated successfully!');
       setTimeout(() => setAvatarSuccess(''), 4000);
     } catch (err) {
@@ -267,7 +271,8 @@ export default function Dashboard() {
     setAvatarError('');
     setAvatarSuccess('');
     try {
-      await removeAvatar(user.id);
+      const res = await removeAvatar(user.id, profile?.avatar_storage_path || null);
+      if (res?.profile) updateProfileState(res.profile);
       setAvatarSuccess('Profile picture removed. Reverted to default avatar.');
       setTimeout(() => setAvatarSuccess(''), 4000);
     } catch (err) {
@@ -281,7 +286,7 @@ export default function Dashboard() {
     if (!user) return;
     setIsDeletingAccount(true);
     try {
-      await deleteUserAccount(user.id);
+      await deleteUserAccount('DELETE');
       setDeleteModalOpen(false);
       navigate('/auth/login?prompt=deleted');
     } catch (err) {
@@ -296,12 +301,18 @@ export default function Dashboard() {
     e.preventDefault();
     setSavingProfile(true);
     setProfileSavedMsg(false);
+    setProfileError('');
     try {
-      await updateUserProfile(user.id, profileData);
+      const res = await updateUserProfile(user.id, {
+        ...profileData,
+        full_name: profile?.full_name || user?.user_metadata?.full_name || '',
+        current_level: profileData.study_level,
+      });
+      if (res?.profile) updateProfileState(res.profile);
       setProfileSavedMsg(true);
       setTimeout(() => setProfileSavedMsg(false), 3000);
     } catch (err) {
-      console.error('Failed to update profile:', err);
+      setProfileError(err.message || 'Failed to update profile.');
     } finally {
       setSavingProfile(false);
     }
@@ -1239,6 +1250,40 @@ export default function Dashboard() {
                   </div>
                 </div>
 
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
+                      Student Gender
+                    </label>
+                    <select
+                      value={profileData.gender}
+                      onChange={(e) => setProfileData({ ...profileData, gender: e.target.value })}
+                      className="w-full px-3.5 py-2 bg-slate-50 border border-slate-300 rounded-xl text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-royal/30 focus:border-royal"
+                    >
+                      <option value="prefer_not_to_say">Prefer not to say</option>
+                      <option value="female">Female</option>
+                      <option value="male">Male</option>
+                      <option value="non_binary">Non-binary</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 uppercase tracking-wider mb-1.5">
+                      Verified Account Email
+                    </label>
+                    <input
+                      type="email"
+                      readOnly
+                      value={profile?.email || user?.email || ''}
+                      className="w-full px-3.5 py-2 bg-slate-100 border border-slate-200 rounded-xl text-sm text-slate-500 cursor-not-allowed"
+                    />
+                  </div>
+                </div>
+
+                {profileError && (
+                  <p className="text-xs text-rose-600 font-medium">{profileError}</p>
+                )}
+
                 <div className="pt-2">
                   <Button type="submit" variant="gold" className="shadow-gold" disabled={savingProfile}>
                     {savingProfile ? 'Saving...' : 'Save Profile'}
@@ -1258,28 +1303,32 @@ export default function Dashboard() {
                     Account Settings & Danger Zone
                   </h3>
                   <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                    Permanently delete your student account, saved scholarships, tracked applications, and personal profile data. This action is irreversible.
+                    {isAdmin
+                      ? 'Administrator accounts are protected from self-deletion to preserve audit history and portal continuity.'
+                      : 'Permanently delete your student account, saved scholarships, tracked applications, and personal profile data. This action is irreversible.'}
                   </p>
 
-                  <div className="mt-5 pt-4 border-t border-rose-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div>
-                      <p className="text-xs font-semibold text-slate-800">
-                        Delete Student Account
-                      </p>
-                      <p className="text-[11px] text-slate-400">
-                        Once deleted, your account cannot be recovered.
-                      </p>
-                    </div>
+                  {!isAdmin && (
+                    <div className="mt-5 pt-4 border-t border-rose-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <p className="text-xs font-semibold text-slate-800">
+                          Delete Student Account
+                        </p>
+                        <p className="text-[11px] text-slate-400">
+                          Once deleted, your account cannot be recovered.
+                        </p>
+                      </div>
 
-                    <button
-                      type="button"
-                      onClick={() => setDeleteModalOpen(true)}
-                      className="px-4 py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-xl transition-all shadow-sm shadow-rose-600/20 inline-flex items-center justify-center gap-1.5 shrink-0"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Delete Account</span>
-                    </button>
-                  </div>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteModalOpen(true)}
+                        className="px-4 py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs rounded-xl transition-all shadow-sm shadow-rose-600/20 inline-flex items-center justify-center gap-1.5 shrink-0"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Delete Account</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

@@ -11,21 +11,24 @@ import { getScholarshipStats } from '../../services/scholarships';
 
 export function StatsSection() {
   const [stats, setStats] = useState({ total: 0, open: 0, international: 0, local: 0 });
+  const [hasError, setHasError] = useState(false);
+
+  const loadStats = React.useCallback(async () => {
+    setHasError(false);
+    try {
+      const data = await getScholarshipStats();
+      if (data) setStats(data);
+    } catch (err) {
+      console.error('Error fetching live stats:', err);
+      setHasError(true);
+    }
+  }, []);
 
   useEffect(() => {
-    let isMounted = true;
-    getScholarshipStats().then((data) => {
-      if (isMounted && data) {
-        setStats(data);
-      }
-    }).catch((err) => {
-      console.error('Error fetching live stats:', err);
-    });
-
-    return () => {
-      isMounted = false;
-    };
-  }, []);
+    loadStats();
+    window.addEventListener('scholarship-updated', loadStats);
+    return () => window.removeEventListener('scholarship-updated', loadStats);
+  }, [loadStats]);
 
   const items = [
     {

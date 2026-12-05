@@ -137,13 +137,14 @@ export default function AdminScholarships() {
   }
 
   async function handleTogglePublished(id, currentlyPublished) {
+    const nextPublished = !currentlyPublished;
     try {
-      await togglePublished(id, currentlyPublished);
+      await togglePublished(id, nextPublished);
       setScholarships((prev) =>
-        prev.map((s) => (s.id === id ? { ...s, is_published: !currentlyPublished } : s))
+        prev.map((s) => (s.id === id ? { ...s, is_published: nextPublished } : s))
       );
     } catch (err) {
-      alert('Failed to toggle publication status.');
+      alert(err.message || 'Failed to toggle publication status.');
     }
   }
 

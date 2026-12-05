@@ -10,7 +10,7 @@
  * - Direct deep-link routing into the advanced faceted FilterSidebar
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, CheckCircle2, ShieldCheck, Sparkles } from 'lucide-react';
 import { ScholarshipCard, ScholarshipCardSkeleton } from './ScholarshipCard';
@@ -25,30 +25,27 @@ export function CuratedCategoryView({
 }) {
   const [scholarships, setScholarships] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
+
+  const load = useCallback(async (showSkeleton = true) => {
+    if (showSkeleton) setLoading(true);
+    setError(null);
+    try {
+      const data = await getPublishedScholarships(300);
+      setScholarships(data.filter(filterFn));
+    } catch (err) {
+      setError(err?.message || 'Unable to load category scholarships.');
+    } finally {
+      setLoading(false);
+    }
+  }, [filterFn]);
 
   useEffect(() => {
-    let isMounted = true;
-
-    async function load() {
-      setLoading(true);
-      try {
-        const data = await getPublishedScholarships(300);
-        if (isMounted) {
-          const filtered = data.filter(filterFn);
-          setScholarships(filtered);
-          setLoading(false);
-        }
-      } catch (err) {
-        console.error('Error loading curated scholarships:', err);
-        if (isMounted) setLoading(false);
-      }
-    }
-
-    load();
-    return () => {
-      isMounted = false;
-    };
-  }, [filterFn]);
+    load(true);
+    const onSync = () => load(false);
+    window.addEventListener('scholarship-updated', onSync);
+    return () => window.removeEventListener('scholarship-updated', onSync);
+  }, [load]);
 
   return (
     <div className="bg-[#F5F7FC] min-h-screen pt-20 pb-20">
@@ -133,6 +130,15 @@ export function CuratedCategoryView({
             {[...Array(6)].map((_, i) => (
               <ScholarshipCardSkeleton key={i} />
             ))}
+          </div>
+        ) : error ? (
+          <div className="bg-white rounded-2xl border border-[#E4E7EC] p-8">
+            <EmptyState
+              variant="error"
+              title="Unable to Load Category"
+              description={error}
+              action={{ label: 'Retry', onClick: () => load(true) }}
+            />
           </div>
         ) : scholarships.length === 0 ? (
           <div className="bg-white rounded-2xl border border-[#E4E7EC] p-8">

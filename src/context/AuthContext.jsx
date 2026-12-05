@@ -1,182 +1,175 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import {
   registerUser,
   loginUser,
   logoutUser,
   getActiveSession,
-  getStoredStudentProfiles,
+  getUserProfile,
+  getAdminRecord,
 } from '../services/auth';
+import { hydrateSavedScholarships } from '../services/savedScholarships';
+import { hydrateTrackedApplications } from '../services/trackedApplications';
 import { supabase, isSupabaseConfigured } from '../services/supabase';
 
 const AuthContext = createContext({
   user: null,
   profile: null,
+  adminRecord: null,
+  adminRole: null,
+  isAdmin: false,
+  isSuperAdmin: false,
   loading: true,
   login: async () => {},
   register: async () => {},
   logout: async () => {},
+  refreshSessionData: async () => {},
   updateProfileState: () => {},
 });
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [profile, setProfile] = useState(null);
+  const [adminRecord, setAdminRecord] = useState(null);
   const [loading, setLoading] = useState(true);
 
-  // Initialize session from persistent database auth store or Supabase
+  const hydrateUserData = useCallback(async (sessionUser) => {
+    if (!sessionUser?.id) {
+      setUser(null);
+      setProfile(null);
+      setAdminRecord(null);
+      return;
+    }
+
+    setUser(sessionUser);
+
+    const [profileRes, adminRes] = await Promise.allSettled([
+      getUserProfile(sessionUser.id),
+      getAdminRecord(sessionUser),
+      hydrateSavedScholarships(sessionUser.id),
+      hydrateTrackedApplications(sessionUser.id),
+    ]);
+
+    if (profileRes.status === 'fulfilled') {
+      setProfile(profileRes.value);
+    }
+    if (adminRes.status === 'fulfilled') {
+      setAdminRecord(adminRes.value);
+    }
+  }, []);
+
   useEffect(() => {
-    async function initSession() {
-      // 1. Check local database session store
-      const localSession = getActiveSession();
-      if (localSession?.user) {
-        setUser(localSession.user);
-        const storedProfiles = getStoredStudentProfiles();
-        const matched = storedProfiles.find((p) => p.user_id === localSession.user.id || p.email === localSession.user.email);
-        setProfile(matched || localSession.profile || {
-          id: localSession.user.id,
-          email: localSession.user.email,
-          full_name: localSession.user.user_metadata?.full_name || localSession.user.email?.split('@')[0],
-          current_level: localSession.user.user_metadata?.current_level || 'undergraduate',
-        });
+    let isMounted = true;
+
+    async function init() {
+      try {
+        if (!isSupabaseConfigured()) {
+          if (isMounted) setLoading(false);
+          return;
+        }
+        const session = await getActiveSession();
+        if (isMounted) {
+          await hydrateUserData(session?.user || null);
+        }
+      } catch (err) {
+        console.error('Session initialization failed:', err);
+      } finally {
+        if (isMounted) setLoading(false);
+      }
+    }
+
+    init();
+
+    if (!isSupabaseConfigured()) return undefined;
+
+    const { data: authListener } = supabase.auth.onAuthStateChange(async (event, session) => {
+      if (!isMounted) return;
+      if (event === 'SIGNED_OUT' || !session?.user) {
+        setUser(null);
+        setProfile(null);
+        setAdminRecord(null);
+        window.dispatchEvent(new CustomEvent('portal-auth-cleared'));
         setLoading(false);
         return;
       }
 
-      // 2. Check Supabase session if configured
-      if (isSupabaseConfigured()) {
-        try {
-          const { data: { session } } = await supabase.auth.getSession();
-          if (session?.user) {
-            setUser(session.user);
-            // Try to load full profile from Supabase student_profiles table
-            let supabaseProfile = null;
-            try {
-              const { data: profileData } = await supabase
-                .from('student_profiles')
-                .select('*')
-                .eq('user_id', session.user.id)
-                .maybeSingle();
-              supabaseProfile = profileData;
-            } catch {}
-            const storedProfiles = getStoredStudentProfiles();
-            const matched = storedProfiles.find((p) => p.user_id === session.user.id || p.email === session.user.email);
-            setProfile(supabaseProfile || matched || {
-              id: session.user.id,
-              user_id: session.user.id,
-              email: session.user.email,
-              full_name: session.user.user_metadata?.full_name || session.user.email?.split('@')[0],
-              current_level: session.user.user_metadata?.current_level || 'undergraduate',
-            });
-          }
-        } catch (err) {
-          console.warn('Initial session check fallback:', err);
-        }
-      }
-
+      await hydrateUserData(session.user);
       setLoading(false);
-    }
-
-    initSession();
-
-    // Listen for custom auth state change events
-    const handleAuthEvent = (e) => {
-      const session = e.detail?.session;
-      if (session?.user) {
-        setUser(session.user);
-        setProfile(session.profile);
-      } else {
-        setUser(null);
-        setProfile(null);
-      }
-    };
-
-    // Listen for real-time profile updates (e.g. avatar uploads, profile edits)
-    const handleProfileEvent = (e) => {
-      if (e.detail?.profile) {
-        setProfile((prev) => ({
-          ...prev,
-          ...e.detail.profile,
-        }));
-      }
-    };
-
-    window.addEventListener('auth-state-changed', handleAuthEvent);
-    window.addEventListener('user-profile-updated', handleProfileEvent);
-
-    // Listen for Supabase auth state changes if configured
-    let subscription = null;
-    if (isSupabaseConfigured()) {
-      const { data } = supabase.auth.onAuthStateChange(async (_event, session) => {
-        if (session?.user) {
-          setUser(session.user);
-          // Load profile from Supabase student_profiles, fall back to localStorage
-          let supabaseProfile = null;
-          try {
-            const { data: profileData } = await supabase
-              .from('student_profiles')
-              .select('*')
-              .eq('user_id', session.user.id)
-              .maybeSingle();
-            supabaseProfile = profileData;
-          } catch {}
-          const storedProfiles = getStoredStudentProfiles();
-          const matched = storedProfiles.find((p) => p.user_id === session.user.id || p.email === session.user.email);
-          setProfile(supabaseProfile || matched || {
-            id: session.user.id,
-            user_id: session.user.id,
-            email: session.user.email,
-            full_name: session.user.user_metadata?.full_name || session.user.email?.split('@')[0],
-            current_level: session.user.user_metadata?.current_level || 'undergraduate',
-          });
-        } else {
-          setUser(null);
-          setProfile(null);
-        }
-      });
-      subscription = data?.subscription;
-    }
+    });
 
     return () => {
-      window.removeEventListener('auth-state-changed', handleAuthEvent);
-      window.removeEventListener('user-profile-updated', handleProfileEvent);
-      if (subscription) subscription.unsubscribe();
+      isMounted = false;
+      authListener?.subscription?.unsubscribe();
     };
-  }, []);
+  }, [hydrateUserData]);
 
-  const updateProfileState = (updatedProfile) => {
-    setProfile((prev) => ({
-      ...prev,
-      ...updatedProfile,
-    }));
+  const login = async (emailOrPayload, maybePassword) => {
+    const payload =
+      typeof emailOrPayload === 'object' && emailOrPayload !== null
+        ? emailOrPayload
+        : { email: emailOrPayload, password: maybePassword };
+    const result = await loginUser(payload);
+    await hydrateUserData(result.user);
+    return result;
   };
 
-  const login = async (email, password) => {
-    const session = await loginUser({ email, password });
-    setUser(session.user);
-    setProfile(session.profile);
-    return session;
-  };
-
-  const register = async (email, password, fullName, level) => {
-    const session = await registerUser({ email, password, fullName, level });
-    setUser(session.user);
-    setProfile(session.profile);
-    return session;
+  const register = async (emailOrPayload, maybePassword, maybeFullName, maybeLevel) => {
+    const payload =
+      typeof emailOrPayload === 'object' && emailOrPayload !== null
+        ? emailOrPayload
+        : {
+            email: emailOrPayload,
+            password: maybePassword,
+            full_name: maybeFullName,
+            current_level: maybeLevel || 'undergraduate',
+          };
+    const result = await registerUser(payload);
+    if (result.session?.user) {
+      await hydrateUserData(result.session.user);
+    }
+    return result;
   };
 
   const logout = async () => {
     await logoutUser();
     setUser(null);
     setProfile(null);
+    setAdminRecord(null);
+    window.dispatchEvent(new CustomEvent('portal-auth-cleared'));
   };
 
+  const updateProfileState = (nextProfile) => {
+    setProfile(nextProfile);
+  };
+
+  const refreshSessionData = async () => {
+    const session = await getActiveSession();
+    await hydrateUserData(session?.user || null);
+  };
+
+  const adminRole = adminRecord?.is_active ? adminRecord.role : null;
+  const isAdmin = Boolean(adminRole);
+  const isSuperAdmin = adminRole === 'super_admin';
+
   return (
-    <AuthContext.Provider value={{ user, profile, loading, login, register, logout, updateProfileState }}>
+    <AuthContext.Provider
+      value={{
+        user,
+        profile,
+        adminRecord,
+        adminRole,
+        isAdmin,
+        isSuperAdmin,
+        loading,
+        login,
+        register,
+        logout,
+        refreshSessionData,
+        updateProfileState,
+      }}
+    >
       {children}
     </AuthContext.Provider>
   );
 }
 
-export function useAuth() {
-  return useContext(AuthContext);
-}
+export const useAuth = () => useContext(AuthContext);

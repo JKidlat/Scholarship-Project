@@ -10,8 +10,7 @@
  */
 
 import React, { useState } from 'react';
-import { supabase } from '../../services/supabase';
-import { invalidateScholarshipCache } from '../../services/scholarships';
+import { bulkImportScholarships } from '../../services/scholarships';
 import { Button } from '../../components/common/Button';
 import { generateSlug } from '../../utils/formatters';
 import {
@@ -54,9 +53,10 @@ export default function AdminImport() {
   const [rawRows, setRawRows] = useState([]);
   const [columnMapping, setColumnMapping] = useState({});
   const [step, setStep] = useState(1); // 1: Upload, 2: Map, 3: Preview & Import, 4: Done
+  const [importMode, setImportMode] = useState('atomic_strict');
   const [importing, setImporting] = useState(false);
   const [importProgress, setImportProgress] = useState(0);
-  const [importStats, setImportStats] = useState({ inserted: 0, skipped: 0, errors: [] });
+  const [importStats, setImportStats] = useState({ inserted: 0, skipped: 0, errors: [], logId: null, fatalError: null });
 
   // Handle file select
   async function handleFileChange(e) {
@@ -181,92 +181,83 @@ export default function AdminImport() {
         .filter(Boolean);
     };
 
+    const studyLevelsRaw = toArray(rowObj.study_levels) || ['undergraduate'];
+    const validLevels = new Set(['shs','diploma','vocational','undergraduate','postgraduate','masters','phd','postdoctoral','other']);
+    const normalizedLevels = studyLevelsRaw
+      .map((l) => l.toLowerCase().trim())
+      .map((l) => (l === 'bachelors' || l === 'undergrad' ? 'undergraduate' : l === 'master' ? 'masters' : l))
+      .filter((l) => validLevels.has(l));
+
     return {
       title,
       slug: generateSlug(title) + '-' + Math.random().toString(36).substring(2, 6),
       provider: String(rowObj.provider || 'Scholarship Provider').trim(),
       institution: rowObj.institution ? String(rowObj.institution).trim() : null,
       institution_category: rowObj.institution_category || 'other',
-      scope,
+      geographic_scope: scope,
       funding_type,
       target_countries: ['Ghana'],
       host_country: rowObj.host_country ? String(rowObj.host_country).trim() : (scope === 'local' ? 'Ghana' : 'Multiple'),
-      study_levels: toArray(rowObj.study_levels) || ['undergraduate'],
-      fields_of_study: toArray(rowObj.fields_of_study) || ['All Fields'],
-      gender_eligibility: String(rowObj.gender_eligibility || '').toLowerCase().includes('women') ? 'women_only' : 'all',
+      study_levels: normalizedLevels.length > 0 ? normalizedLevels : ['undergraduate'],
+      gender_eligibility: String(rowObj.gender_eligibility || '').toLowerCase().includes('women') ? 'women' : 'all',
       application_deadline: deadline,
-      official_url: official_url || null,
-      description: rowObj.description ? String(rowObj.description).trim() : null,
-      eligibility_criteria: toArray(rowObj.eligibility_criteria),
+      application_url: official_url || null,
+      full_description: rowObj.description ? String(rowObj.description).trim() : null,
+      eligibility_requirements: rowObj.eligibility_criteria ? String(rowObj.eligibility_criteria).trim() : null,
       benefits: toArray(rowObj.benefits),
       required_documents: toArray(rowObj.required_documents),
-      status: 'open',
-      is_verified: true,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString(),
+      application_status: 'open',
+      is_verified: false,
+      is_published: false,
     };
   }
 
-  // Execute batch import into Supabase
+  // Execute transactional batch import exclusively via admin-import-scholarships Edge Function -> RPC
   async function runImport() {
     setImporting(true);
-    setImportProgress(0);
-
-    const insertedList = [];
-    const skippedList = [];
-    const errorList = [];
+    setImportProgress(20);
 
     const preparedRecords = rawRows
       .map((r) => prepareRecord(mapRow(r)))
       .filter(Boolean);
 
-    const total = preparedRecords.length;
-
-    // Batch insertion in chunks of 20
-    const chunkSize = 20;
-    let anySupabaseSuccess = false;
-
-    for (let i = 0; i < total; i += chunkSize) {
-      const chunk = preparedRecords.slice(i, i + chunkSize);
-      try {
-        const { data, error } = await supabase.from('scholarships').insert(chunk);
-        if (error) {
-          errorList.push({ chunk: i, message: error.message });
-        } else {
-          insertedList.push(...chunk);
-          anySupabaseSuccess = true;
-        }
-      } catch (err) {
-        errorList.push({ chunk: i, message: err.message });
-      }
-      setImportProgress(Math.round(((i + chunk.length) / total) * 100));
+    if (preparedRecords.length === 0) {
+      alert('No valid rows found in spreadsheet. Verify title and required mappings.');
+      setImporting(false);
+      return;
     }
 
-    // LocalStorage fallback: if Supabase insertion failed (e.g. no credentials or network)
-    if (!anySupabaseSuccess && preparedRecords.length > 0) {
-      try {
-        const STORAGE_KEY = 'ghana_scholarships_data';
-        const existing = JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]');
-        const existingSlugs = new Set(existing.map((s) => s.slug));
-        const newRecords = preparedRecords.filter((r) => !existingSlugs.has(r.slug));
-        const merged = [...newRecords, ...existing];
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
-        insertedList.push(...preparedRecords);
-        // Clear error list since local save succeeded
-        errorList.length = 0;
-      } catch (e) {
-        console.error('LocalStorage fallback error:', e);
-      }
-    }
+    try {
+      setImportProgress(50);
+      const res = await bulkImportScholarships({
+        filename: file?.name || 'import.xlsx',
+        sheetName: selectedSheet || null,
+        mode: importMode,
+        rows: preparedRecords,
+      });
 
-    setImportStats({
-      inserted: insertedList.length,
-      skipped: skippedList.length,
-      errors: errorList,
-    });
-    invalidateScholarshipCache();
-    setImporting(false);
-    setStep(4);
+      setImportProgress(100);
+      setImportStats({
+        inserted: Number(res?.inserted || 0),
+        skipped: Number(res?.skipped || 0),
+        errors: Array.isArray(res?.errors) ? res.errors : [],
+        logId: res?.logId || null,
+        fatalError: null,
+      });
+      setStep(4);
+    } catch (err) {
+      setImportProgress(100);
+      setImportStats({
+        inserted: 0,
+        skipped: 0,
+        errors: [{ rowNumber: null, message: err.message || 'Batch import rolled back.' }],
+        logId: err.data?.logId || null,
+        fatalError: err.message || 'Batch import failed and was rolled back.',
+      });
+      setStep(4);
+    } finally {
+      setImporting(false);
+    }
   }
 
   // Sample CSV generator for admin to see expected format
@@ -470,7 +461,16 @@ export default function AdminImport() {
                 Ready to insert <strong className="text-navy-deep">{rawRows.length}</strong> scholarships into the directory.
               </p>
             </div>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <select
+                value={importMode}
+                onChange={(e) => setImportMode(e.target.value)}
+                className="px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 text-xs font-semibold text-navy-deep"
+                aria-label="Import transaction mode"
+              >
+                <option value="atomic_strict">Atomic Strict (Rollback All on Error)</option>
+                <option value="skip_invalid_rows">Skip Invalid Rows</option>
+              </select>
               <Button onClick={() => setStep(2)} variant="outline" size="sm">
                 Adjust Mapping
               </Button>
@@ -542,28 +542,49 @@ export default function AdminImport() {
       {/* STEP 4: COMPLETED */}
       {step === 4 && (
         <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center shadow-card space-y-6">
-          <div className="w-16 h-16 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto">
-            <CheckCircle2 className="w-8 h-8" />
+          <div className={`w-16 h-16 rounded-2xl flex items-center justify-center mx-auto ${importStats.fatalError ? 'bg-rose-50 text-rose-600' : 'bg-emerald-50 text-emerald-600'}`}>
+            {importStats.fatalError ? <AlertCircle className="w-8 h-8" /> : <CheckCircle2 className="w-8 h-8" />}
           </div>
           <div>
             <h3 className="font-heading font-bold text-2xl text-navy-deep mb-2">
-              Import Completed!
+              {importStats.fatalError ? 'Import Rolled Back' : 'Import Completed!'}
             </h3>
             <p className="text-sm text-slate-600 max-w-md mx-auto">
-              Successfully populated the database directory with your scholarship spreadsheet.
+              {importStats.fatalError
+                ? importStats.fatalError
+                : 'Transaction committed cleanly to PostgreSQL.'}
             </p>
+            {importStats.logId && (
+              <p className="text-xs text-slate-400 font-mono mt-1">
+                Audit Log ID: {importStats.logId}
+              </p>
+            )}
           </div>
 
-          <div className="grid grid-cols-2 gap-4 max-w-sm mx-auto">
+          <div className="grid grid-cols-3 gap-4 max-w-md mx-auto">
             <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
               <div className="text-2xl font-bold font-heading text-emerald-600">{importStats.inserted}</div>
               <div className="text-xs text-slate-500 font-semibold uppercase tracking-wider">Inserted</div>
+            </div>
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+              <div className="text-2xl font-bold font-heading text-amber-600">{importStats.skipped}</div>
+              <div className="text-xs text-slate-500 font-semibold uppercase tracking-wider">Skipped</div>
             </div>
             <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
               <div className="text-2xl font-bold font-heading text-rose-600">{importStats.errors.length}</div>
               <div className="text-xs text-slate-500 font-semibold uppercase tracking-wider">Errors</div>
             </div>
           </div>
+
+          {importStats.errors.length > 0 && (
+            <div className="max-w-lg mx-auto text-left bg-rose-50 border border-rose-200 rounded-xl p-4 text-xs text-rose-800 space-y-1 max-h-40 overflow-y-auto">
+              {importStats.errors.map((err, i) => (
+                <div key={i}>
+                  {err.rowNumber ? `Row ${err.rowNumber}: ` : ''}{err.message}
+                </div>
+              ))}
+            </div>
+          )}
 
           <div className="flex items-center justify-center gap-4 pt-4">
             <Button

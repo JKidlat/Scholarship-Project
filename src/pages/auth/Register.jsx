@@ -22,6 +22,7 @@ export default function RegisterPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [success, setSuccess] = useState(false);
+  const [needsEmailConfirm, setNeedsEmailConfirm] = useState(false);
 
   useEffect(() => {
     if (urlEmail) {
@@ -47,16 +48,21 @@ export default function RegisterPage() {
     }
 
     try {
-      const session = await register(email, password, fullName, level);
+      const result = await register(email, password, fullName, level);
       setSuccess(true);
+
+      if (result?.requiresEmailConfirmation || !result?.session) {
+        setNeedsEmailConfirm(true);
+        return;
+      }
 
       // Automatically save pending scholarship if one was queued
       const pendingSlug = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('pending_save_slug') : null;
-      if (pendingSlug && session?.user) {
+      if (pendingSlug && result?.user) {
         try {
           const sch = await getScholarshipBySlug(pendingSlug);
           if (sch) {
-            await saveScholarship(session.user, sch);
+            await saveScholarship(result.user, sch);
           }
           sessionStorage.removeItem('pending_save_slug');
         } catch (saveErr) {
@@ -66,11 +72,11 @@ export default function RegisterPage() {
 
       // Automatically add pending tracked scholarship if one was queued
       const pendingTrackSlug = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('pending_track_slug') : null;
-      if (pendingTrackSlug && session?.user) {
+      if (pendingTrackSlug && result?.user) {
         try {
           const sch = await getScholarshipBySlug(pendingTrackSlug);
           if (sch) {
-            await addTrackedApplication(session.user, sch, 'preparing');
+            await addTrackedApplication(result.user, sch, 'preparing');
           }
           sessionStorage.removeItem('pending_track_slug');
         } catch (trackErr) {
@@ -116,10 +122,23 @@ export default function RegisterPage() {
               <div className="w-12 h-12 rounded-full bg-[#12A36D]/10 text-[#12A36D] flex items-center justify-center mx-auto">
                 <CheckCircle2 className="w-7 h-7" />
               </div>
-              <h3 className="font-heading font-bold text-lg text-[#101828]">Account Created Successfully!</h3>
-              <p className="text-xs text-[#667085]">
-                Your student profile is saved. Redirecting to your dashboard...
+              <h3 className="font-heading font-bold text-lg text-[#101828]">
+                {needsEmailConfirm ? 'Confirm Your Email Address' : 'Account Created Successfully!'}
+              </h3>
+              <p className="text-xs text-[#667085] leading-relaxed">
+                {needsEmailConfirm
+                  ? `We've sent a verification link to ${email}. Confirm your email, then sign in to access your dashboard.`
+                  : 'Your student profile is saved. Redirecting to your dashboard...'}
               </p>
+              {needsEmailConfirm && (
+                <Link
+                  to="/auth/login"
+                  className="inline-flex items-center gap-1.5 px-5 py-2.5 bg-[#050D2B] text-white text-xs font-semibold rounded-xl hover:bg-[#173A8A] transition-colors"
+                >
+                  Continue to Sign In
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </Link>
+              )}
             </div>
           ) : (
             <>

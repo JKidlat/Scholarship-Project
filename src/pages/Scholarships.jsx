@@ -46,6 +46,7 @@ export default function ScholarshipsPage() {
   });
 
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
   const [isMobileFiltersOpen, setIsMobileFiltersOpen] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const itemsPerPage = 12;
@@ -185,10 +186,13 @@ export default function ScholarshipsPage() {
     setSearchParams(params, { replace: true });
   }, [setSearchParams]);
 
+  const [reloadNonce, setReloadNonce] = useState(0);
+
   // Execute optimized, paginated query
   useEffect(() => {
     const requestId = ++activeRequestRef.current;
     setLoading(true);
+    setError(null);
 
     async function fetchData() {
       try {
@@ -214,19 +218,23 @@ export default function ScholarshipsPage() {
         }
       } catch (err) {
         if (requestId === activeRequestRef.current) {
+          setError(err?.message || 'Unable to load scholarships from the database.');
           setLoading(false);
         }
       }
     }
 
     fetchData();
-  }, [debouncedQuery, filters, currentPage]);
+  }, [debouncedQuery, filters, currentPage, reloadNonce]);
 
   // Live listener: immediately sync any scholarship edits without page reload
   useEffect(() => {
     const handleUpdated = (e) => {
       const updatedItem = e.detail?.scholarship;
-      if (!updatedItem) return;
+      if (!updatedItem) {
+        setReloadNonce((n) => n + 1);
+        return;
+      }
       setResults((prev) => ({
         ...prev,
         data: prev.data.map((item) =>
@@ -486,6 +494,15 @@ export default function ScholarshipsPage() {
                 {[...Array(6)].map((_, i) => (
                   <ScholarshipCardSkeleton key={i} />
                 ))}
+              </div>
+            ) : error ? (
+              <div className="bg-white rounded-2xl border border-[#E4E7EC] p-8">
+                <EmptyState
+                  variant="error"
+                  title="Unable to Load Scholarships"
+                  description={error}
+                  action={{ label: 'Retry Search', onClick: () => setReloadNonce((n) => n + 1) }}
+                />
               </div>
             ) : results.data.length === 0 ? (
               <div className="bg-white rounded-2xl border border-[#E4E7EC] p-8">

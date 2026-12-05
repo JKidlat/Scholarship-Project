@@ -40,21 +40,43 @@ export default function AdminOverview() {
   const [summary, setSummary] = useState(null);
   const [recentListings, setRecentListings] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState(null);
 
   async function loadAdminData(forceRefresh = false) {
     setLoading(true);
+    setError(null);
     if (forceRefresh) {
       invalidateScholarshipCache();
     }
     try {
-      const [stats, all] = await Promise.all([
+      const [statsRes, allRes] = await Promise.allSettled([
         getAnalyticsSummary('all'),
         getAllScholarships(),
       ]);
-      setSummary(stats);
+
+      const all = allRes.status === 'fulfilled' ? allRes.value : [];
       setRecentListings(all.slice(0, 8));
+
+      if (statsRes.status === 'fulfilled' && statsRes.value) {
+        setSummary(statsRes.value);
+      } else {
+        // Editor role or fallback summary derived safely from visible scholarship list
+        setSummary({
+          totalScholarships: all.length,
+          localCount: all.filter((s) => s.geographic_scope === 'local' || s.geographic_scope === 'both').length,
+          internationalCount: all.filter((s) => s.geographic_scope === 'international' || s.geographic_scope === 'both').length,
+          openCount: all.filter((s) => s.application_status === 'open').length,
+          closedCount: all.filter((s) => s.application_status === 'closed').length,
+          unverifiedCount: all.filter((s) => s.verification_status !== 'verified').length,
+          unpublishedCount: all.filter((s) => !s.is_published).length,
+          viewsCount: 0,
+        });
+        if (allRes.status === 'rejected') {
+          setError(allRes.reason?.message || 'Unable to load dashboard data.');
+        }
+      }
     } catch (err) {
-      console.error('Error fetching admin overview:', err);
+      setError(err.message || 'Unable to load dashboard overview.');
     } finally {
       setLoading(false);
     }
@@ -122,6 +144,15 @@ export default function AdminOverview() {
           </Link>
         </div>
       </div>
+
+      {error && (
+        <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-800 flex items-center justify-between">
+          <span>{error}</span>
+          <button type="button" onClick={() => loadAdminData(true)} className="font-bold underline">
+            Retry
+          </button>
+        </div>
+      )}
 
       {/* 8 Primary KPI Cards */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">

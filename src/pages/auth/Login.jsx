@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { LogIn, AlertCircle, ArrowRight, UserPlus, Bookmark, Send } from 'lucide-react';
+import { LogIn, AlertCircle, ArrowRight, UserPlus, Bookmark, Send, CheckCircle2 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { getScholarshipBySlug } from '../../services/scholarships';
 import { saveScholarship } from '../../services/savedScholarships';

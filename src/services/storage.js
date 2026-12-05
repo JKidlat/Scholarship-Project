@@ -1,327 +1,144 @@
-/**
- * @file storage.js
- * @description Supabase Storage management for scholarship provider logos and student avatars.
- *
- * Responsibilities:
- * - MIME-type and file size validation (PNG, JPEG, WebP, SVG under 5MB)
- * - Uploads logos to 'scholarship-logos' public storage bucket via backend API (or direct Supabase client)
- * - Returns authentic public URLs from Supabase Storage
- * - Deletion of previous/outdated logos to prevent storage bloat
- * - Never returns fake base64 data URLs — fails loudly with descriptive errors if upload cannot be completed
- */
-
-import { supabase, isSupabaseConfigured } from './supabase.js';
+import { supabase, assertSupabaseConfigured, invokeEdgeFunction } from './supabase';
 
 export const LOGO_BUCKET = 'scholarship-logos';
 export const AVATAR_BUCKET = 'avatars';
-export const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
+export const MAX_FILE_SIZE_BYTES = 5 * 1024 * 1024;
+export const ALLOWED_MIME_TYPES = ['image/png', 'image/jpeg', 'image/webp'];
 
-export const ALLOWED_MIME_TYPES = [
-  'image/png',
-  'image/jpeg',
-  'image/jpg',
-  'image/webp',
-  'image/svg+xml',
-];
-
-export const ALLOWED_AVATAR_MIME_TYPES = [
-  'image/png',
-  'image/jpeg',
-  'image/jpg',
-  'image/webp',
-];
-
-/**
- * Resolve the backend API base URL
- */
-export function getApiBaseUrl() {
-  const envUrl = import.meta?.env?.VITE_API_URL;
-  if (envUrl && typeof envUrl === 'string' && envUrl.trim()) {
-    return envUrl.trim().replace(/\/+$/, '');
-  }
-  // If running locally in browser and no VITE_API_URL is set, default to local backend port 5000
-  if (typeof window !== 'undefined' && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
-    return 'http://localhost:5000';
-  }
-  return '';
-}
-
-/**
- * Validate a logo image file before upload
- * @param {File} file 
- * @returns {{ valid: boolean, error: string | null }}
- */
 export function validateLogoFile(file) {
   if (!file) {
-    return { valid: false, error: 'No image file selected.' };
+    return { valid: false, error: 'Please select an image file to upload.' };
   }
-
   if (!ALLOWED_MIME_TYPES.includes(file.type)) {
     return {
       valid: false,
-      error: `Unsupported image format (${file.type || 'unknown'}). Please upload a PNG, JPG, JPEG, WebP, or SVG logo.`,
+      error: 'Unsupported file format. Only raster PNG, JPEG, and WebP images are permitted.',
     };
   }
-
-  if (file.size > MAX_FILE_SIZE_BYTES) {
-    const sizeMb = (file.size / (1024 * 1024)).toFixed(2);
+  if (file.size <= 0 || file.size > MAX_FILE_SIZE_BYTES) {
     return {
       valid: false,
-      error: `File size is ${sizeMb} MB. Please upload a logo smaller than 5 MB.`,
+      error: 'File size exceeds the 5 MB limit.',
     };
   }
+  return { valid: true, error: null };
+}
 
+export function validateAvatarFile(file) {
+  if (!file) {
+    return { valid: false, error: 'Please select a profile image.' };
+  }
+  const avatarMimes = ['image/png', 'image/jpeg', 'image/webp'];
+  if (!avatarMimes.includes(file.type)) {
+    return {
+      valid: false,
+      error: 'Only PNG, JPEG, and WebP images are supported for avatars.',
+    };
+  }
+  if (file.size <= 0 || file.size > MAX_FILE_SIZE_BYTES) {
+    return { valid: false, error: 'Avatar image must be under 5 MB.' };
+  }
   return { valid: true, error: null };
 }
 
 /**
- * Upload a scholarship logo to Supabase Storage.
- *
- * Primary route: Sends file to backend POST /api/upload/logo which uploads
- * to 'scholarship-logos' bucket using the service role key and returns the public URL.
- *
- * Fallback route: If backend is unreachable but frontend Supabase client is configured,
- * uploads directly via client SDK.
- *
- * NEVER falls back to base64 data URLs.
- *
- * @param {File} file - Logo image file
- * @param {string | null} previousStoragePath - Path of previous logo to clean up
- * @param {string | null} scholarshipId - Optional scholarship ID or slug to update in DB
- * @param {string} providerName - Optional provider name for alt text
- * @returns {Promise<{ url: string, storagePath: string }>}
+ * Upload or replace a scholarship/provider logo exclusively via the `admin-manage-logo` Edge Function.
+ * Enforces admin JWT auth, server-side binary magic-byte validation, DB persistence, and orphan cleanup.
  */
 export async function uploadScholarshipLogo(
   file,
-  previousStoragePath = null,
-  scholarshipId = null,
-  providerName = ''
+  { targetType = 'scholarship', targetId = null, previousStoragePath = null, altText = '' } = {}
 ) {
-  const validation = validateLogoFile(file);
-  if (!validation.valid) {
-    throw new Error(validation.error);
+  const check = validateLogoFile(file);
+  if (!check.valid) {
+    throw new Error(check.error);
   }
 
-  const apiBase = getApiBaseUrl();
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('targetType', targetType);
+  if (targetId) formData.append('targetId', String(targetId));
+  if (previousStoragePath) formData.append('previousStoragePath', String(previousStoragePath));
+  if (altText) formData.append('altText', String(altText));
 
-  let lastError = null;
+  const res = await invokeEdgeFunction('admin-manage-logo', {
+    method: 'POST',
+    formData,
+    requireAuth: true,
+  });
 
-  // 1. Primary Strategy: Upload via Node.js backend
-  if (apiBase) {
-    try {
-      const formData = new FormData();
-      formData.append('logo', file);
-      if (scholarshipId) formData.append('scholarshipId', scholarshipId);
-      if (previousStoragePath) formData.append('previousStoragePath', previousStoragePath);
-      if (providerName) formData.append('providerName', providerName);
-
-      const response = await fetch(`${apiBase}/api/upload/logo`, {
-        method: 'POST',
-        body: formData,
-      });
-
-      const resData = await response.json().catch(() => ({}));
-
-      if (response.ok && resData.success && resData.url) {
-        return {
-          url: resData.url,
-          storagePath: resData.storagePath,
-        };
-      }
-
-      // If backend returned a clear error message, use it
-      if (resData.message) {
-        throw new Error(`Backend upload failed: ${resData.message}`);
-      }
-    } catch (apiErr) {
-      lastError = apiErr;
-      // If error was explicitly thrown above, rethrow
-      if (apiErr.message && apiErr.message.startsWith('Backend upload failed:')) {
-        throw apiErr;
-      }
-      console.warn('Backend upload failed or unreachable, attempting direct Supabase storage upload:', apiErr.message);
-    }
-  }
-
-  // 2. Secondary Strategy: Direct client-side Supabase Storage upload
-  if (isSupabaseConfigured()) {
-    const cleanName = file.name
-      .toLowerCase()
-      .replace(/[^a-z0-9.]/g, '-')
-      .replace(/-+/g, '-');
-    const uniqueId = Math.random().toString(36).substring(2, 8);
-    const storagePath = `logos/${Date.now()}_${uniqueId}_${cleanName}`;
-
-    try {
-      const { data, error } = await supabase.storage
-        .from(LOGO_BUCKET)
-        .upload(storagePath, file, {
-          cacheControl: '3600',
-          upsert: true,
-          contentType: file.type,
-        });
-
-      if (!error && data) {
-        const { data: urlData } = supabase.storage
-          .from(LOGO_BUCKET)
-          .getPublicUrl(storagePath);
-
-        if (urlData?.publicUrl) {
-          // Clean up previous logo if applicable
-          if (previousStoragePath && previousStoragePath !== storagePath && !previousStoragePath.startsWith('local_')) {
-            supabase.storage.from(LOGO_BUCKET).remove([previousStoragePath]).catch(() => {});
-          }
-
-          return {
-            url: urlData.publicUrl,
-            storagePath,
-          };
-        }
-      }
-
-      if (error) {
-        throw new Error(`Supabase Storage rejected upload: ${error.message}`);
-      }
-    } catch (supaErr) {
-      lastError = supaErr;
-      throw new Error(`Direct storage upload failed: ${supaErr.message}`);
-    }
-  }
-
-  // 3. Neither path succeeded
-  throw new Error(
-    lastError ? lastError.message : 'Unable to upload logo: Please ensure the backend is running or Supabase environment variables are configured.'
-  );
+  return {
+    url: res.url,
+    storagePath: res.storagePath,
+    mimeType: res.mimeType,
+    cleanupPending: Boolean(res.cleanupPending),
+  };
 }
 
 /**
- * Delete a logo from Supabase Storage
- * @param {string} storagePath 
- * @param {string | null} scholarshipId
+ * Delete a scholarship/provider logo via `admin-manage-logo` Edge Function.
  */
-export async function deleteScholarshipLogo(storagePath, scholarshipId = null) {
-  if (!storagePath || storagePath.startsWith('local_')) return;
+export async function deleteScholarshipLogo({ targetType = 'scholarship', targetId = null, storagePath = null } = {}) {
+  if (!targetId && !storagePath) return { removedStoragePath: null, cleanupPending: false };
 
-  const apiBase = getApiBaseUrl();
-
-  // Try backend first
-  if (apiBase) {
-    try {
-      const res = await fetch(`${apiBase}/api/upload/logo`, {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ storagePath, scholarshipId }),
-      });
-      if (res.ok) return;
-    } catch (e) {
-      console.warn('Backend logo deletion warning:', e.message);
-    }
-  }
-
-  // Fallback to direct client call
-  if (isSupabaseConfigured()) {
-    try {
-      await supabase.storage.from(LOGO_BUCKET).remove([storagePath]);
-    } catch (e) {
-      console.warn('Could not delete logo from storage:', e.message);
-    }
-  }
+  return invokeEdgeFunction('admin-manage-logo', {
+    method: 'DELETE',
+    body: { targetType, targetId, storagePath },
+    requireAuth: true,
+  });
 }
 
 /**
- * Validate an avatar image file before upload
- * @param {File} file 
- * @returns {{ valid: boolean, error: string | null }}
+ * Upload a student avatar into their owner-scoped folder `avatars/{userId}/...`.
  */
-export function validateAvatarFile(file) {
-  if (!file) {
-    return { valid: false, error: 'No image file selected.' };
+export async function uploadUserAvatar(file, userId) {
+  assertSupabaseConfigured();
+  if (!userId) throw new Error('Authentication required.');
+
+  const check = validateAvatarFile(file);
+  if (!check.valid) throw new Error(check.error);
+
+  const ext = file.type === 'image/png' ? 'png' : file.type === 'image/webp' ? 'webp' : 'jpg';
+  const randBytes = new Uint8Array(4);
+  crypto.getRandomValues(randBytes);
+  const rand = Array.from(randBytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+
+  const storagePath = `${userId}/${Date.now()}_${rand}.${ext}`;
+
+  const { error: uploadErr } = await supabase.storage
+    .from(AVATAR_BUCKET)
+    .upload(storagePath, file, {
+      contentType: file.type,
+      cacheControl: '3600',
+      upsert: false,
+    });
+
+  if (uploadErr) {
+    throw new Error(`Avatar upload failed: ${uploadErr.message}`);
   }
 
-  if (!ALLOWED_AVATAR_MIME_TYPES.includes(file.type)) {
-    return {
-      valid: false,
-      error: `Unsupported image format (${file.type || 'unknown'}). Please upload a JPG, JPEG, PNG, or WebP image.`,
-    };
-  }
-
-  if (file.size > MAX_FILE_SIZE_BYTES) {
-    const sizeMb = (file.size / (1024 * 1024)).toFixed(2);
-    return {
-      valid: false,
-      error: `Image size is ${sizeMb} MB. Please upload an image under 5 MB.`,
-    };
-  }
-
-  return { valid: true, error: null };
+  const { data: pub } = supabase.storage.from(AVATAR_BUCKET).getPublicUrl(storagePath);
+  return {
+    url: pub?.publicUrl || '',
+    storagePath,
+  };
 }
 
 /**
- * Upload a student profile avatar to Supabase Storage
- * @param {File} file
- * @param {string} userId
- * @param {string | null} previousStoragePath
- * @returns {Promise<{ url: string, storagePath: string }>}
+ * Remove an old student avatar. If immediate Storage deletion fails, enqueue it via RPC
+ * so `cleanup-storage-queue` retries asynchronously.
  */
-export async function uploadUserAvatar(file, userId = 'user', previousStoragePath = null) {
-  const validation = validateAvatarFile(file);
-  if (!validation.valid) {
-    throw new Error(validation.error);
+export async function deleteUserAvatar(storagePath, { queueOnError = true } = {}) {
+  if (!storagePath) return true;
+  assertSupabaseConfigured();
+
+  const { error } = await supabase.storage.from(AVATAR_BUCKET).remove([storagePath]);
+  if (!error) return true;
+
+  if (queueOnError) {
+    await supabase.rpc('queue_orphan_avatar_cleanup', { p_storage_path: storagePath }).catch(() => {});
   }
-
-  const cleanName = file.name
-    .toLowerCase()
-    .replace(/[^a-z0-9.]/g, '-')
-    .replace(/-+/g, '-');
-  const uniqueId = Math.random().toString(36).substring(2, 8);
-  const storagePath = `${userId}/${Date.now()}_${uniqueId}_${cleanName}`;
-
-  if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.storage
-        .from(AVATAR_BUCKET)
-        .upload(storagePath, file, {
-          cacheControl: '3600',
-          upsert: true,
-          contentType: file.type,
-        });
-
-      if (!error && data) {
-        const { data: urlData } = supabase.storage
-          .from(AVATAR_BUCKET)
-          .getPublicUrl(storagePath);
-
-        if (previousStoragePath) {
-          deleteUserAvatar(previousStoragePath).catch(() => {});
-        }
-
-        return {
-          url: urlData.publicUrl,
-          storagePath,
-        };
-      }
-      if (error) {
-        throw new Error(`Avatar storage upload error: ${error.message}`);
-      }
-    } catch (err) {
-      throw err;
-    }
-  }
-
-  throw new Error('Supabase Storage is not configured for avatar uploads.');
-}
-
-/**
- * Delete a student avatar from Supabase Storage
- * @param {string} storagePath
- */
-export async function deleteUserAvatar(storagePath) {
-  if (!storagePath || storagePath.startsWith('local_')) return;
-  try {
-    if (isSupabaseConfigured()) {
-      await supabase.storage.from(AVATAR_BUCKET).remove([storagePath]);
-    }
-  } catch (e) {
-    console.warn('Could not delete avatar from storage:', e.message);
-  }
+  return false;
 }

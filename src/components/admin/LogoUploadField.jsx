@@ -28,6 +28,7 @@ export function LogoUploadField({
   onChange,
   providerName = 'Provider',
   scholarshipId = null,
+  targetType = 'scholarship',
 }) {
   const [uploading, setUploading] = useState(false);
   const [dragActive, setDragActive] = useState(false);
@@ -48,13 +49,18 @@ export function LogoUploadField({
     setUploading(true);
 
     try {
-      const result = await uploadScholarshipLogo(file, storagePath, scholarshipId, providerName);
+      const result = await uploadScholarshipLogo(file, {
+        targetType,
+        targetId: scholarshipId,
+        previousStoragePath: storagePath,
+        altText: `${providerName} official logo`,
+      });
       onChange({
         logo_url: result.url,
         logo_storage_path: result.storagePath,
         logo_alt_text: `${providerName} official logo`,
       });
-      setSuccessMsg('Logo uploaded to Supabase Storage successfully!');
+      setSuccessMsg('Logo uploaded and persisted securely!');
       setTimeout(() => setSuccessMsg(null), 4000);
     } catch (err) {
       setError(err.message || 'Failed to upload logo image.');
@@ -90,16 +96,25 @@ export function LogoUploadField({
 
   async function handleRemove() {
     if (window.confirm('Remove this scholarship logo? The default initials placeholder will be displayed.')) {
-      if (storagePath) {
-        deleteScholarshipLogo(storagePath, scholarshipId).catch(() => {});
+      setError(null);
+      try {
+        if (storagePath || scholarshipId) {
+          await deleteScholarshipLogo({
+            targetType,
+            targetId: scholarshipId,
+            storagePath,
+          });
+        }
+        onChange({
+          logo_url: null,
+          logo_storage_path: null,
+          logo_alt_text: null,
+        });
+        setSuccessMsg('Logo removed.');
+        setTimeout(() => setSuccessMsg(null), 2500);
+      } catch (err) {
+        setError(err.message || 'Failed to remove logo.');
       }
-      onChange({
-        logo_url: null,
-        logo_storage_path: null,
-        logo_alt_text: null,
-      });
-      setSuccessMsg('Logo removed.');
-      setTimeout(() => setSuccessMsg(null), 2500);
     }
   }
 

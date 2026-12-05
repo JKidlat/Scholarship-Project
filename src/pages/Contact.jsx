@@ -10,7 +10,8 @@
  */
 
 import React, { useState } from 'react';
-import { Mail, MapPin, Send, CheckCircle2, Clock, ShieldCheck, Sparkles, Building2 } from 'lucide-react';
+import { Mail, MapPin, Send, CheckCircle2, Clock, ShieldCheck, Sparkles, Building2, AlertCircle } from 'lucide-react';
+import { submitContactInquiry } from '../services/analytics';
 
 export default function ContactPage() {
   const [formData, setFormData] = useState({
@@ -18,17 +19,24 @@ export default function ContactPage() {
     email: '',
     subject: 'general',
     message: '',
+    honeypot: '',
   });
 
   const [status, setStatus] = useState('idle');
+  const [errorMsg, setErrorMsg] = useState(null);
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
     setStatus('loading');
-    setTimeout(() => {
+    setErrorMsg(null);
+    try {
+      await submitContactInquiry(formData);
       setStatus('success');
-      setFormData({ name: '', email: '', subject: 'general', message: '' });
-    }, 800);
+      setFormData({ name: '', email: '', subject: 'general', message: '', honeypot: '' });
+    } catch (err) {
+      setStatus('idle');
+      setErrorMsg(err.message || 'Unable to submit message right now. Please try again later.');
+    }
   };
 
   return (
@@ -145,6 +153,22 @@ export default function ContactPage() {
               </div>
             ) : (
               <form onSubmit={handleSubmit} className="space-y-5">
+                <input
+                  type="text"
+                  name="company_website"
+                  value={formData.honeypot}
+                  onChange={(e) => setFormData({ ...formData, honeypot: e.target.value })}
+                  tabIndex={-1}
+                  autoComplete="off"
+                  aria-hidden="true"
+                  className="hidden"
+                />
+                {errorMsg && (
+                  <div className="p-3.5 rounded-xl bg-red-50 border border-red-200 text-red-700 text-xs flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{errorMsg}</span>
+                  </div>
+                )}
                 <div className="border-b border-slate-100 pb-4">
                   <h2 className="font-heading font-extrabold text-xl text-[#101828]">
                     Send a Message
