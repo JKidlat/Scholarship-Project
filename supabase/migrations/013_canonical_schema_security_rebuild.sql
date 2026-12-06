@@ -485,6 +485,14 @@ CREATE TRIGGER update_categories_updated_at
   BEFORE UPDATE ON public.scholarship_categories
   FOR EACH ROW EXECUTE FUNCTION public.update_updated_at_column();
 
+-- Automatically maintain student profile timestamps.
+DROP TRIGGER IF EXISTS update_student_profiles_updated_at
+  ON public.student_profiles;
+
+CREATE TRIGGER update_student_profiles_updated_at
+  BEFORE UPDATE ON public.student_profiles
+  FOR EACH ROW
+  EXECUTE FUNCTION public.update_updated_at_column();
 -- Auth -> student_profiles sync & verified email lock
 CREATE OR REPLACE FUNCTION public.handle_new_user()
 RETURNS TRIGGER
@@ -672,15 +680,22 @@ BEGIN
     RETURNING id INTO v_institution_id;
   END IF;
 
+  
+
+  IF target_id IS NULL THEN
+
+  -- Generate a slug only when creating a new scholarship.
   IF v_slug IS NULL THEN
     v_slug := COALESCE(
-      NULLIF(trim(both '-' FROM regexp_replace(lower(v_title), '[^a-z0-9]+', '-', 'g')), ''),
+      NULLIF(
+        trim(both '-' FROM regexp_replace(lower(v_title), '[^a-z0-9]+', '-', 'g')),
+        ''
+      ),
       'scholarship'
     ) || '-' || substr(gen_random_uuid()::TEXT, 1, 6);
   END IF;
 
-  IF target_id IS NULL THEN
-    INSERT INTO public.scholarships (
+  INSERT INTO public.scholarships (
       source_id, slug, title, short_description, full_description,
       geographic_scope, funding_type, application_status, gender_eligibility, verification_status,
       provider_id, institution_id, institution_specific, institution_category,
@@ -1169,9 +1184,52 @@ BEGIN
   UPDATE public.scholarship_verification_records SET scholarship_id = p_canonical_id WHERE scholarship_id = p_duplicate_id;
   INSERT INTO public.scholarship_study_levels SELECT p_canonical_id, level FROM public.scholarship_study_levels WHERE scholarship_id = p_duplicate_id ON CONFLICT DO NOTHING;
   INSERT INTO public.scholarship_fields SELECT p_canonical_id, field_id FROM public.scholarship_fields WHERE scholarship_id = p_duplicate_id ON CONFLICT DO NOTHING;
-  INSERT INTO public.scholarship_category_assignments SELECT p_canonical_id, category_id FROM public.scholarship_category_assignments WHERE scholarship_id = p_duplicate_id ON CONFLICT DO NOTHING;
+  
+INSERT INTO public.scholarship_category_assignments
+SELECT p_canonical_id, category_id
+FROM public.scholarship_category_assignments
+WHERE scholarship_id = p_duplicate_id
+ON CONFLICT DO NOTHING;
 
-  DELETE FROM public.scholarships WHERE id = p_duplicate_id;
+-- Preserve scholarship tags.
+INSERT INTO public.scholarship_tag_assignments (
+  scholarship_id,
+  tag_id
+)
+SELECT
+  p_canonical_id,
+  tag_id
+FROM public.scholarship_tag_assignments
+WHERE scholarship_id = p_duplicate_id
+ON CONFLICT (scholarship_id, tag_id) DO NOTHING;
+
+-- Preserve destination countries.
+INSERT INTO public.scholarship_destinations (
+  scholarship_id,
+  country_id
+)
+SELECT
+  p_canonical_id,
+  country_id
+FROM public.scholarship_destinations
+WHERE scholarship_id = p_duplicate_id
+ON CONFLICT (scholarship_id, country_id) DO NOTHING;
+
+-- Preserve eligible nationalities.
+INSERT INTO public.scholarship_nationalities (
+  scholarship_id,
+  country_id
+)
+SELECT
+  p_canonical_id,
+  country_id
+FROM public.scholarship_nationalities
+WHERE scholarship_id = p_duplicate_id
+ON CONFLICT (scholarship_id, country_id) DO NOTHING;
+
+-- Delete the duplicate only after transferring its relationships.
+DELETE FROM public.scholarships WHERE id = p_duplicate_id;
+
   IF v_dup.logo_storage_path IS NOT NULL AND v_dup.logo_storage_path <> '' THEN
     INSERT INTO public.storage_cleanup_queue (bucket_id, storage_path, reason)
     VALUES ('scholarship-logos', v_dup.logo_storage_path, 'duplicate_scholarship_merged');
@@ -1530,7 +1588,23 @@ GRANT SELECT ON public.scholarship_providers, public.institutions,
 GRANT INSERT, UPDATE, DELETE ON public.scholarship_providers, public.institutions,
   public.fields_of_study, public.scholarship_categories, public.scholarship_tags, public.site_settings TO authenticated;
 
-GRANT SELECT, INSERT, UPDATE ON public.student_profiles TO authenticated;
+-- Students can read their own profiles and update approved profile fields only.
+GRANT SELECT ON public.student_profiles TO authenticated;
+
+GRANT UPDATE (
+  full_name,
+  nationality,
+  country_of_residence,
+  current_level,
+  institution,
+  field_of_study,
+  gpa,
+  gender,
+  preferred_destination,
+  graduation_year,
+  avatar_url,
+  avatar_storage_path
+) ON public.student_profiles TO authenticated;
 GRANT SELECT, INSERT, DELETE ON public.saved_scholarships TO authenticated;
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.application_tracking TO authenticated;
 GRANT SELECT ON public.admin_users, public.scholarship_verification_records, public.scholarship_import_logs,
@@ -1618,8 +1692,7 @@ CREATE POLICY "tags_admin_write" ON public.scholarship_tags FOR ALL TO authentic
 -- Student profiles, saved scholarships, application tracking
 CREATE POLICY "profiles_select_own_or_admin" ON public.student_profiles FOR SELECT TO authenticated
   USING (user_id = auth.uid() OR public.has_admin_role(ARRAY['super_admin','admin']::public.admin_role[]));
-CREATE POLICY "profiles_insert_own" ON public.student_profiles FOR INSERT TO authenticated
-  WITH CHECK (user_id = auth.uid());
+
 CREATE POLICY "profiles_update_own" ON public.student_profiles FOR UPDATE TO authenticated
   USING (user_id = auth.uid()) WITH CHECK (user_id = auth.uid());
 

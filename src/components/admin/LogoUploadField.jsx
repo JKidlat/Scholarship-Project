@@ -3,7 +3,7 @@
  * @description Provider logo upload, replacement, and preview interface.
  *
  * Capabilities:
- * - Drag-and-drop or file picker for PNG, JPEG, WebP, SVG logos
+ * - Drag-and-drop or file picker for PNG, JPEG, and WebP logos
  * - Instant in-browser preview with live dimensions
  * - One-click logo removal (setting logo_url to null)
  * - Directly integrates with Supabase Storage via storage.js
@@ -238,7 +238,7 @@ export function LogoUploadField({
               {uploading ? 'Uploading and optimizing...' : 'Click or drag provider logo here'}
             </p>
             <p className="text-xs text-slate-500">
-              Supports PNG, JPG, JPEG, WebP, or SVG (Max 5 MB)
+            Supports PNG, JPG, JPEG, or WebP (Max 5 MB)
             </p>
           </div>
 

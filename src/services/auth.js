@@ -152,7 +152,13 @@ export async function updateUserProfile(userId, profileUpdates) {
   assertSupabaseConfigured();
   if (!userId) throw new Error('Authentication required to update profile.');
 
-  const allowedGenders = new Set(['female', 'male', 'non_binary', 'prefer_not_to_say']);
+  const allowedGenders = new Set([
+    'female',
+    'male',
+    'non_binary',
+    'prefer_not_to_say',
+  ]);
+
   const safeGender = allowedGenders.has(profileUpdates.gender)
     ? profileUpdates.gender
     : 'prefer_not_to_say';
@@ -162,12 +168,13 @@ export async function updateUserProfile(userId, profileUpdates) {
     : null;
 
   const { data: userRes } = await supabase.auth.getUser();
-  const authEmail = userRes?.user?.email || profileUpdates.email || '';
+  const authEmail = userRes?.user?.email || '';
 
   const payload = {
-    user_id: userId,
-    email: authEmail,
-    full_name: String(profileUpdates.full_name || '').trim() || authEmail.split('@')[0] || 'Student',
+    full_name:
+      String(profileUpdates.full_name || '').trim() ||
+      authEmail.split('@')[0] ||
+      'Student',
     nationality: profileUpdates.nationality || 'Ghanaian',
     country_of_residence: profileUpdates.country_of_residence || 'Ghana',
     current_level: profileUpdates.current_level || 'undergraduate',
@@ -177,12 +184,12 @@ export async function updateUserProfile(userId, profileUpdates) {
     gender: safeGender,
     preferred_destination: profileUpdates.preferred_destination || null,
     graduation_year: Number.isFinite(gradYear) ? gradYear : null,
-    updated_at: new Date().toISOString(),
   };
 
   const { data, error } = await supabase
     .from('student_profiles')
-    .upsert(payload, { onConflict: 'user_id' })
+    .update(payload)
+    .eq('user_id', userId)
     .select(STUDENT_PROFILE_COLUMNS)
     .single();
 
@@ -190,7 +197,6 @@ export async function updateUserProfile(userId, profileUpdates) {
     throw new Error(error.message);
   }
 
-  // Keep user_metadata full_name in sync (non-authoritative UI convenience)
   if (payload.full_name) {
     await supabase.auth.updateUser({
       data: {
@@ -217,7 +223,6 @@ export async function uploadAvatar(userId, file, currentStoragePath = null) {
     .update({
       avatar_url: url,
       avatar_storage_path: storagePath,
-      updated_at: new Date().toISOString(),
     })
     .eq('user_id', userId)
     .select(STUDENT_PROFILE_COLUMNS)
@@ -248,7 +253,6 @@ export async function removeAvatar(userId, currentStoragePath) {
     .update({
       avatar_url: null,
       avatar_storage_path: null,
-      updated_at: new Date().toISOString(),
     })
     .eq('user_id', userId)
     .select(STUDENT_PROFILE_COLUMNS)

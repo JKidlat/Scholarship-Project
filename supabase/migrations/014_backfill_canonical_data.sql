@@ -32,14 +32,30 @@ SET
       THEN 'verified'::public.verification_status
     ELSE COALESCE(verification_status, 'needs_verification'::public.verification_status)
   END,
-  institution_category = COALESCE(institution_category, institution_category_restriction, 'other'::public.institution_category)
+  institution_category = CASE
+  WHEN institution_category IS NULL
+    OR institution_category = 'other'::public.institution_category
+  THEN COALESCE(
+    institution_category_restriction,
+    institution_category,
+    'other'::public.institution_category
+  )
+  ELSE institution_category
+END
 WHERE title IS NULL
    OR TRIM(title) = ''
    OR application_status IS NULL
    OR geographic_scope IS NULL
    OR (is_verified = TRUE AND verification_status = 'needs_verification')
    OR (application_deadline IS NULL AND deadline IS NOT NULL)
-   OR (institution_category IS NULL AND institution_category_restriction IS NOT NULL);
+   OR (
+  institution_category_restriction IS NOT NULL
+  AND (
+    institution_category IS NULL
+    OR institution_category = 'other'::public.institution_category
+  )
+  AND institution_category IS DISTINCT FROM institution_category_restriction
+);
 
 -- 2. Remap legacy tracking_status enum values safely without dropping enum labels yet
 UPDATE public.application_tracking
@@ -58,7 +74,12 @@ SET
   gender = COALESCE(sp.gender, 'prefer_not_to_say'::public.student_gender)
 FROM auth.users au
 WHERE sp.user_id = au.id
-  AND (sp.email IS NULL OR sp.email = '' OR sp.email IS DISTINCT FROM au.email);
+  AND (
+    sp.email IS NULL
+    OR sp.email = ''
+    OR sp.email IS DISTINCT FROM au.email
+    OR sp.gender IS NULL
+  );
 
 UPDATE public.admin_users adu
 SET
@@ -69,8 +90,9 @@ WHERE adu.user_id = au.id
   AND (adu.email IS NULL OR adu.email = '' OR adu.full_name IS NULL OR adu.full_name = '');
 
 UPDATE public.saved_scholarships
-SET created_at = COALESCE(saved_at, created_at, NOW())
-WHERE saved_at IS NOT NULL AND created_at IS DISTINCT FROM saved_at;
+SET created_at = saved_at
+WHERE saved_at IS NOT NULL
+  AND created_at IS DISTINCT FROM saved_at;
 
 UPDATE public.analytics_events
 SET
