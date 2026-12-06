@@ -1,25 +1,36 @@
 import React, { useState } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { LogIn, AlertCircle, ArrowRight, UserPlus, Bookmark, Send, CheckCircle2 } from 'lucide-react';
+import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { LogIn, AlertCircle, ArrowRight, UserPlus, Bookmark, Send, CheckCircle2, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { getAdminRecord } from '../../services/auth';
 import { getScholarshipBySlug } from '../../services/scholarships';
 import { saveScholarship } from '../../services/savedScholarships';
 import { addTrackedApplication } from '../../services/trackedApplications';
 import { sanitizeRedirect } from '../../utils/formatters';
 
-export default function LoginPage() {
+export default function LoginPage({ isAdminLogin = false }) {
   const navigate = useNavigate();
+  const location = useLocation();
   const [searchParams] = useSearchParams();
-  const { login } = useAuth();
+  const { user, isAdmin, loading: authLoading, login } = useAuth();
 
+  const adminMode = Boolean(isAdminLogin || location.pathname === '/admin/login');
   const prompt = searchParams.get('prompt') || searchParams.get('message');
-  const redirectUrl = sanitizeRedirect(searchParams.get('redirect'), '/dashboard');
+  const defaultTarget = adminMode ? '/admin' : '/dashboard';
+  const rawRedirect = sanitizeRedirect(searchParams.get('redirect'), defaultTarget);
+  const redirectUrl = rawRedirect === '/admin/login' ? '/admin' : rawRedirect;
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [accountNotFound, setAccountNotFound] = useState(false);
+
+  // If already signed in as an active administrator on /admin/login, proceed to the console
+  if (!authLoading && adminMode && user && isAdmin) {
+    const adminTarget = redirectUrl.startsWith('/admin') ? redirectUrl : '/admin';
+    return <Navigate to={adminTarget} replace />;
+  }
 
   const handleLogin = async (e) => {
     e.preventDefault();
@@ -29,6 +40,19 @@ export default function LoginPage() {
 
     try {
       const session = await login(email, password);
+
+      if (adminMode) {
+        const adminRecord = await getAdminRecord(session?.user);
+        if (!adminRecord || !adminRecord.is_active) {
+          setError(
+            'Your account does not have active administrator privileges. Please sign in with an authorized administrator account or return to the Student Portal.'
+          );
+          return;
+        }
+        const adminTarget = redirectUrl.startsWith('/admin') ? redirectUrl : '/admin';
+        navigate(adminTarget, { replace: true });
+        return;
+      }
 
       // Automatically save pending scholarship if one was queued
       const pendingSlug = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('pending_save_slug') : null;
@@ -83,11 +107,19 @@ export default function LoginPage() {
             Ghana<span className="text-[#FFC928]">Scholarship</span>
           </span>
         </Link>
+        {adminMode && (
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#050D2B] text-[#FFC928] text-[11px] font-bold uppercase tracking-wider mb-3">
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>Administration Console</span>
+          </div>
+        )}
         <h1 className="font-heading font-extrabold text-2xl text-[#101828]">
-          Sign in to your account
+          {adminMode ? 'Administrator Sign In' : 'Sign in to your account'}
         </h1>
         <p className="mt-2 text-xs text-[#667085]">
-          Manage saved scholarships, track applications, and receive matched alerts.
+          {adminMode
+            ? 'Authorized portal administrators, editors, and verifiers only.'
+            : 'Manage saved scholarships, track applications, and receive matched alerts.'}
         </p>
       </div>
 
@@ -252,15 +284,17 @@ export default function LoginPage() {
             </button>
           </form>
 
-          <div className="mt-6 pt-6 border-t border-[#E4E7EC] text-center text-xs text-[#667085]">
-            Don&apos;t have an account yet?{' '}
-            <Link
-              to={`/auth/register?${email ? `email=${encodeURIComponent(email)}&` : ''}redirect=${encodeURIComponent(redirectUrl)}`}
-              className="font-bold text-[#173A8A] hover:underline"
-            >
-              Create a free student profile
-            </Link>
-          </div>
+          {!adminMode && (
+            <div className="mt-6 pt-6 border-t border-[#E4E7EC] text-center text-xs text-[#667085]">
+              Don&apos;t have an account yet?{' '}
+              <Link
+                to={`/auth/register?${email ? `email=${encodeURIComponent(email)}&` : ''}redirect=${encodeURIComponent(redirectUrl)}`}
+                className="font-bold text-[#173A8A] hover:underline"
+              >
+                Create a free student profile
+              </Link>
+            </div>
+          )}
         </div>
 
         <div className="text-center mt-6">

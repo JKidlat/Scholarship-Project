@@ -73,7 +73,9 @@ export default function AdminLayout() {
           <div className="flex overflow-x-auto gap-1 py-2 no-scrollbar">
             {adminNav.map((item) => {
               const Icon = item.icon;
-              const isActive = item.exact
+              const isActive = item.href === '/admin'
+                ? location.pathname === '/admin' || location.pathname === '/admin/dashboard'
+                : item.exact
                 ? location.pathname === item.href
                 : location.pathname.startsWith(item.href);
 

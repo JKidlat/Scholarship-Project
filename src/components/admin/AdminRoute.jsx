@@ -10,7 +10,7 @@ import { Link } from 'react-router-dom';
  * public.admin_users table (via AuthContext + fresh getAdminRecord verification).
  */
 export function AdminRoute({ children }) {
-  const { user, loading: authLoading } = useAuth();
+  const { user, isAdmin, loading: authLoading } = useAuth();
   const [adminChecking, setAdminChecking] = useState(true);
   const [isAdminVerified, setIsAdminVerified] = useState(false);
   const location = useLocation();
@@ -28,7 +28,12 @@ export function AdminRoute({ children }) {
         return;
       }
 
-      setAdminChecking(true);
+      // Fast-path when AuthContext already hydrated active adminRecord, while still double-checking DB
+      if (isAdmin && isMounted) {
+        setIsAdminVerified(true);
+      }
+
+      setAdminChecking(!isAdmin);
       try {
         const record = await getAdminRecord(user);
         if (isMounted) {
@@ -46,7 +51,7 @@ export function AdminRoute({ children }) {
     return () => {
       isMounted = false;
     };
-  }, [user, authLoading]);
+  }, [user, isAdmin, authLoading]);
 
   if (authLoading || adminChecking) {
     return (
@@ -60,7 +65,8 @@ export function AdminRoute({ children }) {
   }
 
   if (!user) {
-    return <Navigate to={`/auth/login?redirect=${encodeURIComponent(location.pathname)}`} replace />;
+    const requestedPath = `${location.pathname}${location.search || ''}`;
+    return <Navigate to={`/admin/login?redirect=${encodeURIComponent(requestedPath)}`} replace />;
   }
 
   if (!isAdminVerified) {

@@ -89,6 +89,7 @@ export default function App() {
             <Route path="/disclaimer" element={<Disclaimer />} />
 
             <Route path="/auth/login" element={<Login />} />
+            <Route path="/admin/login" element={<Login isAdminLogin />} />
             <Route path="/auth/register" element={<Register />} />
             <Route path="/auth/reset-password" element={<ResetPassword />} />
             <Route path="/auth/update-password" element={<UpdatePassword />} />
@@ -110,6 +111,7 @@ export default function App() {
             }
           >
             <Route index element={<AdminOverview />} />
+            <Route path="dashboard" element={<AdminOverview />} />
             <Route path="scholarships" element={<AdminScholarships />} />
             <Route path="scholarships/new" element={<AdminNewScholarship />} />
             <Route path="scholarships/edit/:id" element={<AdminEditScholarship />} />
@@ -120,6 +122,7 @@ export default function App() {
             <Route path="institutions" element={<AdminInstitutions />} />
             <Route path="users" element={<AdminUsers />} />
             <Route path="settings" element={<AdminSettings />} />
+            <Route path="*" element={<Navigate to="/admin" replace />} />
           </Route>
 
           {/* Catch-all redirect */}
